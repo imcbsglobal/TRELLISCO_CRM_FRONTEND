@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
+    <link rel="icon" type="image/png" sizes="64x64" href="/favicon-64.png" />
+    <link rel="shortcut icon" href="/favicon.ico" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>TRELLISCO-CRM</title>
+    <style>
+      /* Splash loader shown while the app opens or refreshes (removed once React has rendered).
+         From Uiverse.io by terenceodonoghue - https://uiverse.io/terenceodonoghue/rare-cow-16
+         MIT License, Copyright (c) terenceodonoghue (Terence O'Donoghue) */
+      #boot-loader { position:fixed; inset:0; z-index:9999; background:#fff; transition:opacity .25s; }
+      #boot-loader.hide { opacity:0; pointer-events:none; }
+      #boot-loader .w { position:absolute; top:50%; left:50%; width:96px; height:96px; margin:-48px 0 0 -48px; }
+      #boot-loader .spin { position:absolute; top:50%; left:50%; border-radius:50%; height:96px; width:96px; animation:boot-rotate 1.2s linear infinite; background-color:#9b59b6; background-image:linear-gradient(#9b59b6, #84cdfa, #5ad1cd); }
+      #boot-loader .spin span { position:absolute; border-radius:50%; height:100%; width:100%; background-color:#9b59b6; background-image:linear-gradient(#9b59b6, #84cdfa, #5ad1cd); }
+      #boot-loader .spin span:nth-of-type(1) { filter:blur(5px); }
+      #boot-loader .spin span:nth-of-type(2) { filter:blur(10px); }
+      #boot-loader .spin span:nth-of-type(3) { filter:blur(25px); }
+      #boot-loader .spin span:nth-of-type(4) { filter:blur(50px); }
+      #boot-loader .spin::after { content:""; position:absolute; top:10px; left:10px; right:10px; bottom:10px; background-color:#fff; border:solid 5px #ffffff; border-radius:50%; }
+      #boot-loader img { position:absolute; top:50%; left:50%; width:50px; height:50px; margin:-25px 0 0 -25px; object-fit:contain; animation:boot-pulse 1.8s ease-in-out infinite; }
+      @keyframes boot-rotate { from { transform:translate(-50%, -50%) rotate(0deg); } to { transform:translate(-50%, -50%) rotate(360deg); } }
+      @keyframes boot-pulse { 0%,100% { transform:scale(1); opacity:1; } 50% { transform:scale(.92); opacity:.85; } }
+    </style>
+  </head>
+  <body>
+    <div id="boot-loader" role="status" aria-label="Loading">
+      <div class="w">
+        <div class="spin"><span></span><span></span><span></span><span></span></div>
+        <img src="/apple-touch-icon.png" alt="" />
+      </div>
+    </div>
+    <div id="root"></div>
+    <script type="module" src="/src/main.jsx"></script>
+    <script>
+      // Fade the splash out as soon as the app has rendered into #root (or after 10s at the latest).
+      (function () {
+        var boot = document.getElementById("boot-loader");
+        var root = document.getElementById("root");
+        if (!boot || !root) return;
+        var gone = false;
+        function hide() {
+          if (gone) return;
+          gone = true;
+          boot.classList.add("hide");
+          setTimeout(function () { boot.remove(); }, 300);
+        }
+        if (root.childNodes.length) return hide();
+        new MutationObserver(function (_, obs) {
+          if (root.childNodes.length) { obs.disconnect(); hide(); }
+        }).observe(root, { childList: true });
+        setTimeout(hide, 10000);
+      })();
+    </script>
+  </body>
+</html>

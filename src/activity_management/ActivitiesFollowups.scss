@@ -1,0 +1,154 @@
+// Styles for the Activities & Follow-ups module. Everything is prefixed `am-`; the base look
+// (cd-card, cd-btn, cd-in, cd-pill, cd-form ...) comes from the CEO section stylesheet.
+@use "sass:list";
+$am-green: #1f6b4a;
+$am-border: #dfe6e1;
+$am-muted: #6b7a72;
+$am-bg-soft: #f3f7f4;
+
+$am-tones: (
+  // statuses
+  pending: (#fff4d6, #8a6100),
+  in-progress: (#dbeafe, #1d4ed8),
+  completed: (#dcfce7, #166534),
+  cancelled: (#e5e7eb, #4b5563),
+  rescheduled: (#ede9fe, #5b21b6),
+  upcoming: (#dbeafe, #1d4ed8),
+  due-today: (#ffedd5, #b45309),
+  overdue: (#fee2e2, #b91c1c),
+  // priorities
+  low: (#e5e7eb, #4b5563),
+  medium: (#dbeafe, #1d4ed8),
+  high: (#ffedd5, #b45309),
+  urgent: (#fee2e2, #b91c1c),
+  critical: (#fee2e2, #b91c1c),
+  // history actions / kinds
+  created: (#dcfce7, #166534),
+  updated: (#dbeafe, #1d4ed8),
+  started: (#fff4d6, #8a6100),
+  reassigned: (#ede9fe, #5b21b6),
+  attachment-added: (#e5e7eb, #4b5563),
+  follow-up: (#ede9fe, #5b21b6),
+);
+
+@each $name, $c in $am-tones {
+   .cd-pill.am-#{$name} { background: list.nth($c, 1); color: list.nth($c, 2); }
+}
+
+.am-link { color: inherit; text-decoration: none; display: block; }
+.am-anchor { color: $am-green; font-weight: 600; }
+.am-muted { color: $am-muted; font-size: 0.875rem; margin: 2px 0; }
+.am-note { display: block; font-weight: 400; font-size: 0.75rem; color: $am-muted; }
+
+.am-cell { display: flex; flex-direction: column; gap: 2px; min-width: 0;
+  small { color: $am-muted; font-size: 0.75rem; } }
+
+// ---- row actions
+.am-actions { display: flex; gap: 4px; justify-content: flex-end; }
+.am-ico {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 30px; height: 30px; border: 1px solid $am-border; border-radius: 8px;
+  background: #fff; color: #33433b; cursor: pointer;
+  &:hover { background: $am-bg-soft; }
+  &.ok { color: #166534; }
+  &.bad { color: #b91c1c; }
+}
+.am-toast { position: fixed; right: 24px; bottom: 24px; z-index: 2000; max-width: 360px; }
+
+// ---- modals / forms
+.am-body { padding: 4px 2px; }
+.am-wide { min-width: min(560px, 86vw); max-height: 78vh; overflow-y: auto; }
+.am-form-card { max-width: 860px; }
+.am-sub-h { margin: 16px 0 8px; font-size: 0.95rem; }
+.am-date { max-width: 160px; }
+.am-next { border-top: 1px dashed $am-border; padding-top: 10px; }
+.am-check { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+
+.am-dl {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 20px; margin: 0;
+  div { min-width: 0; }
+  dt { font-size: 0.75rem; color: $am-muted; text-transform: uppercase; letter-spacing: 0.03em; }
+  dd { margin: 2px 0 0; overflow-wrap: anywhere; }
+}
+
+.am-chip {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 6px 10px; border: 1px solid $am-border; border-radius: 8px; background: $am-bg-soft;
+}
+.am-picker {
+  position: relative;
+  ul {
+    position: absolute; z-index: 20; left: 0; right: 0; top: 100%; margin: 4px 0 0; padding: 4px;
+    list-style: none; background: #fff; border: 1px solid $am-border; border-radius: 8px;
+    box-shadow: 0 8px 20px rgba(0, 0, 0, 0.12); max-height: 240px; overflow-y: auto;
+  }
+  li button {
+    width: 100%; display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
+    padding: 8px 10px; background: none; border: 0; border-radius: 6px; cursor: pointer; text-align: left;
+    &:hover { background: $am-bg-soft; }
+    small { color: $am-muted; }
+  }
+}
+
+// ---- timeline
+.am-timeline {
+  list-style: none; margin: 0; padding: 0 0 0 14px; border-left: 2px solid $am-border;
+  li { position: relative; padding: 0 0 16px 16px; }
+  p { margin: 4px 0 0; overflow-wrap: anywhere; }
+}
+.am-dot { position: absolute; left: -22px; top: 4px; width: 10px; height: 10px; border-radius: 50%; background: $am-green; }
+.am-timeline__top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; time { margin-left: auto; color: $am-muted; font-size: 0.75rem; } }
+
+// ---- calendar
+.am-calbar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px;
+  h2 { margin: 0 8px; font-size: 1.05rem; min-width: 150px; text-align: center; }
+}
+.am-legend { margin-left: auto; display: flex; align-items: center; gap: 6px; font-size: 0.8rem; color: $am-muted; }
+.am-key { display: inline-block; width: 10px; height: 10px; border-radius: 3px;
+  &--activity { background: #2563eb; } &--follow_up { background: $am-green; } &--overdue { background: #dc2626; } }
+
+.am-cal {
+  display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px;
+  &__dow { text-align: center; font-size: 0.75rem; font-weight: 600; color: $am-muted; padding: 4px 0; }
+  &__cell {
+    min-height: 92px; padding: 6px; display: flex; flex-direction: column; gap: 3px; text-align: left;
+    background: #fff; border: 1px solid $am-border; border-radius: 8px; cursor: pointer; overflow: hidden;
+    b { font-size: 0.8rem; }
+    em { font-size: 0.7rem; color: $am-muted; font-style: normal; }
+    &:hover { background: $am-bg-soft; }
+    &.is-today b { color: #fff; background: $am-green; border-radius: 50%; width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; }
+    &.is-selected { outline: 2px solid $am-green; }
+    &--blank { background: transparent; border-color: transparent; cursor: default; min-height: 0; }
+  }
+}
+.am-ev {
+  display: block; font-size: 0.7rem; padding: 1px 5px; border-radius: 4px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  &--activity { background: #dbeafe; color: #1d4ed8; }
+  &--follow_up { background: #dcfce7; color: #166534; }
+  &--overdue { background: #fee2e2; color: #b91c1c; }
+}
+
+// ---- overview tabs
+.am-tabs {
+  display: inline-flex; gap: 4px; padding: 4px; margin-bottom: 12px; background: $am-bg-soft; border-radius: 10px;
+  button { border: 0; background: none; padding: 6px 14px; border-radius: 8px; cursor: pointer; font-weight: 600; color: $am-muted;
+    &.is-on { background: #fff; color: $am-green; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1); } }
+}
+
+// ---- lead details panel
+.am-panel__head { margin-bottom: 12px; }
+.am-lead-list {
+  list-style: none; margin: 0; padding: 0;
+  li { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid $am-border;
+    .am-cell { flex: 1; }
+    &:last-child { border-bottom: 0; } }
+}
+
+@media (max-width: 720px) {
+  .am-dl { grid-template-columns: 1fr; }
+  .am-cal__cell { min-height: 64px; }
+  .am-ev { display: none; }
+  .am-legend { margin-left: 0; }
+}
