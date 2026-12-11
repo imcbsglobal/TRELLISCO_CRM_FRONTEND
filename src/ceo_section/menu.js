@@ -89,13 +89,10 @@ export const MENU = [
     label: "Reports & Analytics",
     items: [
       item("Executive Dashboard", "reports", RV, true),
+      // Sources, Conversion and Lost leads are tabs inside this page.
       item("Lead Reports", "reports/leads", [RV, "lead_management.view"], true),
-      item("Lead Sources", "reports/lead-sources", [RV, "lead_management.view"], true),
-      item("Lead Conversion", "reports/lead-conversion", [RV, "lead_management.view"], true),
-      item("Lost Leads", "reports/lost-leads", [RV, "lead_management.view"], true),
-      item("Employee Performance", "reports/employees", RV, true),
-      item("Team Performance", "reports/teams", [RV, "team_management.view"], true),
-      item("Project Performance", "reports/projects", [RV, "project_management.view"], true),
+      // Employees, Teams and Projects are tabs inside this page.
+      item("Performance", "reports/performance", RV, true),
       item("Activity Reports", "reports/activities", [RV, "activity_management.view"], true),
       item("Follow-up Reports", "reports/follow-ups", [RV, "followup_management.view"], true),
       item("Target Achievement", "reports/targets", [RV, "target_management.view"], true),

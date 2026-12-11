@@ -1,8 +1,10 @@
-import { Navigate, Route, Routes, useOutletContext } from "react-router-dom";
+import { Navigate, Route, Routes, useNavigate, useOutletContext } from "react-router-dom";
 import LeadDetails from "./LeadDetails";
 import LeadForm from "./LeadForm";
 import LeadWorkspace from "./LeadWorkspace";
 import { ErrorState } from "./leadParts";
+import { leadService } from "./leadService";
+import WhatsAppNotifier from "./WhatsAppNotifier";
 
 const VIEW = "lead_management.view";
 
@@ -12,9 +14,22 @@ function Need({ perm, children }) {
   return perms[perm] ? children : <ErrorState message="You do not have access to this page." />;
 }
 
+// Popup when a customer sends a WhatsApp message (only for people who can view leads).
+function WhatsAppAlerts() {
+  const { perms } = useOutletContext();
+  const nav = useNavigate();
+  if (!perms[VIEW]) return null;
+  return (
+    <WhatsAppNotifier fetchInbox={leadService.whatsappInbox}
+      onOpenLead={(m) => nav(`/dashboard/lead-management/leads/${m.lead_id}`)} />
+  );
+}
+
 // Mounted at "lead-management/*" in CeoDashboard.jsx.
 export default function LeadManagementRoutes() {
   return (
+    <>
+    <WhatsAppAlerts />
     <Routes>
       <Route index element={<Navigate to="leads" replace />} />
       <Route path="create" element={<Navigate to="/dashboard/lead-management/leads?add=1" replace />} />
@@ -24,5 +39,6 @@ export default function LeadManagementRoutes() {
       <Route path="leads/:id/edit" element={<Need perm="lead_management.edit"><LeadForm /></Need>} />
       <Route path="*" element={<ErrorState message="This page does not exist." />} />
     </Routes>
+    </>
   );
 }

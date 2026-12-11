@@ -158,11 +158,34 @@ const loadLeadList = (fn, params) => fn(params)
   .catch((e) => ({ rows: [], total: 0, error: e.message }));
 
 // Click-to-edit cell: Enter or leaving the box saves, Esc cancels.
+// 1500000 -> "15,00,000" (Indian grouping); keeps a typed decimal part such as "1,500.5".
+const groupIN = (raw) => {
+  const [i, d] = String(raw ?? "").split(".");
+  const g = i.replace(/\B(?=(\d\d)+\d(?!\d))/g, ",");
+  return d === undefined ? g : `${g}.${d}`;
+};
+// keep digits and one decimal point (max 2 decimals)
+const cleanNum = (t) => {
+  const x = String(t).replace(/[^\d.]/g, "");
+  const dot = x.indexOf(".");
+  return dot < 0 ? x : `${x.slice(0, dot)}.${x.slice(dot + 1).replace(/\./g, "").slice(0, 2)}`;
+};
+
 function EditCell({ text, init, type = "text", disabled, onSave, className = "" }) {
   const [edit, setEdit] = useState(false);
   const [v, setV] = useState("");
   const skip = useRef(false);
   const saving = useRef(false);
+  const inp = useRef(null);
+  const caret = useRef(null);       // digits to the left of the cursor, so it stays put after the commas change
+  const isNum = type === "number";
+  useLayoutEffect(() => {
+    if (caret.current == null || !inp.current) return;
+    const el = inp.current; const shown = el.value; let seen = 0; let pos = 0;
+    while (pos < shown.length && seen < caret.current) { if (/[\d.]/.test(shown[pos])) seen += 1; pos += 1; }
+    el.setSelectionRange(pos, pos);
+    caret.current = null;
+  }, [v]);
   const done = async (save) => {
     if (saving.current) return;
     if (!save || String(v) === String(init ?? "")) { setEdit(false); return; }
@@ -173,8 +196,15 @@ function EditCell({ text, init, type = "text", disabled, onSave, className = "" 
   };
   if (edit) {
     return (
-      <input className="db-edit" autoFocus type={type} min={type === "number" ? "0" : undefined} step={type === "number" ? "0.01" : undefined}
-        value={v} onChange={(e) => setV(e.target.value)}
+      <input className="db-edit" autoFocus ref={inp}
+        type={isNum ? "text" : type} inputMode={isNum ? "decimal" : undefined}
+        value={isNum ? groupIN(v) : v}
+        onChange={(e) => {
+          if (!isNum) { setV(e.target.value); return; }
+          const el = e.target;
+          caret.current = el.value.slice(0, el.selectionStart).replace(/[^\d.]/g, "").length;
+          setV(cleanNum(el.value));
+        }}
         onBlur={() => { if (skip.current) { skip.current = false; return; } done(true); }}
         onKeyDown={(e) => {
           if (e.key === "Enter") done(true);
@@ -335,7 +365,7 @@ function FloatPop({ anchorRef, onClose, align = "left", z = 1000, children }) {
   const root = (anchorRef.current && anchorRef.current.closest(".db")) || document.body;
   return createPortal(
     <div ref={box} className="db-pop" role="menu"
-      style={{ position: "fixed", top: pos.top, left: pos.left, right: "auto", bottom: "auto", zIndex: z, minWidth: 240, maxHeight: "70vh", overflowY: "auto" }}>
+      style={{ position: "fixed", top: pos.top, left: pos.left, right: "auto", bottom: "auto", zIndex: z, minWidth: 240, maxHeight: `min(70vh, ${Math.max(160, window.innerHeight - pos.top - 16)}px)`, overflowY: "auto" }}>
       {children}
     </div>, root);
 }
@@ -354,6 +384,43 @@ function HeadMenu({ label, children }) {
 }
 
 const inputStyle = { background: "#fff", color: "#323338", border: "1px solid #c3c6d4", borderRadius: 4, padding: "5px 8px", font: "inherit", fontSize: ".8rem", width: "100%" };
+
+// Three-dot table settings. The dots open a small menu; "Edit columns" in it opens the list of every column
+// of the table: ticked = shown, unticked = hidden.
+function ColumnsMenu({ items, hidden, onHide, onShow }) {
+  const [open, setOpen] = useState(false);
+  const [view, setView] = useState("menu");          // "menu" | "columns"
+  const btn = useRef(null);
+  const close = () => { setOpen(false); setView("menu"); };
+  const plain = { width: "100%", background: "none", border: 0, color: "inherit", textAlign: "left", cursor: "pointer" };
+  return (
+    <span className="db-pw">
+      <button type="button" ref={btn} className={`db-tb${open ? " on" : ""}`} aria-haspopup="true" aria-expanded={open}
+        title="Table settings" aria-label="Table settings" style={{ padding: "2px 7px", fontWeight: 700, fontSize: "1rem", lineHeight: 1 }}
+        onClick={() => { setView("menu"); setOpen((o) => !o); }}>⋮</button>
+      {open && (
+        <FloatPop anchorRef={btn} onClose={close}>
+          {view === "menu" ? (
+            <button type="button" className="db-opt" style={plain} onClick={() => setView("columns")}>Edit columns</button>
+          ) : (
+            <>
+              <button type="button" className="db-opt" style={{ ...plain, fontWeight: 600 }} onClick={() => setView("menu")} title="Back">← Edit columns</button>
+              <label className="db-opt" style={{ opacity: 0.6 }} title="The lead name is always shown">
+                <input type="checkbox" checked disabled readOnly /><span>Lead</span>
+              </label>
+              {items.map(([key, label]) => (
+                <label key={key} className="db-opt">
+                  <input type="checkbox" checked={!hidden.has(key)} onChange={(e) => (e.target.checked ? onShow(key) : onHide(key))} />
+                  <span>{label}</span>
+                </label>
+              ))}
+            </>
+          )}
+        </FloatPop>
+      )}
+    </span>
+  );
+}
 
 function AddColumn({ hidden, onShow, canCreate, onCreate, compact = false, hasStatus = false }) {
   const [open, setOpen] = useState(false);
@@ -612,9 +679,9 @@ function ActivityMenu({ anchorRef, onPick, onClose, z }) {
   );
 }
 
-// One pill per day, from the day the lead was created up to today. The strip scrolls sideways (drag it, use the scroll bar or a
-// trackpad swipe) and opens on today, so earlier days are a scroll to the left. An activity lights the pill of its day.
-const TL_MIN = 10;       // a young lead still shows at least this many days
+// One rounded pill per day, from the start of the month the lead was created up to today, inside a light rounded track.
+// The strip scrolls sideways (drag it, mouse wheel or trackpad) and opens on today. An activity lights the pill of its day.
+const TL_MIN = 10;       // the track always holds at least this many days
 const TL_CAP = 731;      // never draw more than two years of pills
 const DAY = 86400000;
 const dayStart = (d) => { const x = new Date(d); x.setHours(0, 0, 0, 0); return x; };
@@ -645,18 +712,24 @@ function ActivityCell({ lead, onOpen, onLog }) {
     dated.forEach(([, d]) => { if (!start || d < start) start = d; });          // an activity logged before the created date still fits
     start = dayStart(start || today);
     const earliest = new Date(today); earliest.setDate(today.getDate() - (TL_MIN - 1));
-    if (start > earliest) start = earliest;
+    if (start > earliest) start = earliest;                                           // a young lead still shows a full track of 10 days
     const floor = new Date(today); floor.setDate(today.getDate() - (TL_CAP - 1));
     if (start < floor) start = floor;
-    const total = dayDiff(start, today) + 1;
+        const total = dayDiff(start, today) + 1;                                          // ...and end today
     const out = Array.from({ length: total }, (_, i) => { const d = new Date(start); d.setDate(start.getDate() + i); return { d, list: [] }; });
     dated.forEach(([a, d]) => { const i = dayDiff(start, d); if (i >= 0 && i < total) out[i].list.push(a); });
     out.forEach((x) => x.list.sort((p, q) => String(actWhen(q)).localeCompare(String(actWhen(p)))));
-    return out;
+    const groups = [];
+    out.forEach((x) => {
+      const k = x.d.getFullYear() * 12 + x.d.getMonth();
+      if (!groups.length || groups[groups.length - 1].k !== k) groups.push({ k, label: x.d.toLocaleDateString("en-US", { month: "short", year: "numeric" }), days: [] });
+      groups[groups.length - 1].days.push(x);
+    });
+    return groups;
   }, [all, lead.created_at]);
 
   // open on today (the right end)
-  useLayoutEffect(() => { const el = box.current; if (el) el.scrollLeft = el.scrollWidth; }, [pills.length, lead.id]);
+  useLayoutEffect(() => { const el = box.current; if (el) el.scrollLeft = el.scrollWidth; }, [pills.length, lead.id]);   // open on the current month (the last block)
 
   const down = (e) => { if (e.button === 0 && box.current) drag.current = { x: e.clientX, left: box.current.scrollLeft, moved: false }; };
   const move = (e) => {
@@ -667,18 +740,38 @@ function ActivityCell({ lead, onOpen, onLog }) {
     if (d.moved) box.current.scrollLeft = d.left - dx;
   };
   const up = () => { setTimeout(() => { drag.current = null; }, 0); };
+  // mouse wheel scrolls the strip sideways while it can still move that way (otherwise the page scrolls as usual)
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return undefined;
+    const wheel = (e) => {
+      if (Math.abs(e.deltaY) < Math.abs(e.deltaX)) return;
+      const max = el.scrollWidth - el.clientWidth;
+      if (max <= 0 || (e.deltaY < 0 && el.scrollLeft <= 0) || (e.deltaY > 0 && el.scrollLeft >= max - 1)) return;
+      e.preventDefault();
+      el.scrollLeft += e.deltaY;
+    };
+    el.addEventListener("wheel", wheel, { passive: false });
+    return () => el.removeEventListener("wheel", wheel);
+  }, []);
   const todayKey = +dayStart(new Date());
 
   return (
     <div className="db-tlwrap">
-      <div ref={box} className="db-tlscroll" role="group" tabIndex={0} aria-label={`Activities timeline of ${lead.name}: scroll sideways to see every day`}
+      <div ref={box} className="db-tlscroll" role="group" tabIndex={0} aria-label={`Activities timeline of ${lead.name}: scroll sideways to see earlier days`}
         title={count ? `${count} ${count === 1 ? "activity" : "activities"}` : "No activities yet"}
         onMouseDown={down} onMouseMove={move} onMouseUp={up} onMouseLeave={up}
         onClick={(e) => { if (drag.current?.moved) return; if (e.target.tagName === "I") onOpen(); }}>
-        {pills.map(({ d, list }) => (
-          <i key={+d} className={+d === todayKey ? "today" : undefined}
-            title={list.length ? `${dayLabel(d)} · ${list.length} ${list.length === 1 ? "activity" : "activities"}` : dayLabel(d)}
-            style={list.length ? { background: actLook(typeOf(list[0]))[0] } : undefined} />
+        {pills.map((g) => (
+          <div key={g.k} className="db-tlm">
+            <div className="db-tldays">
+              {g.days.map(({ d, list }) => (
+                <i key={+d} className={+d === todayKey ? "today" : +d > todayKey ? "fut" : undefined}
+                  title={list.length ? `${dayLabel(d)} · ${list.length} ${list.length === 1 ? "activity" : "activities"}` : dayLabel(d)}
+                  style={list.length ? { background: actLook(typeOf(list[0]))[0] } : undefined} />
+              ))}
+            </div>
+          </div>
         ))}
       </div>
       <button type="button" ref={plus} className="db-icobtn" aria-haspopup="true" aria-expanded={menu} aria-label={`Add an activity to ${lead.name}`} title="Add an activity" onClick={() => setMenu((m) => !m)}>+</button>
@@ -929,7 +1022,7 @@ function DocsCell({ lead, canEdit, onUpload, onDelete }) {
 
 function LeadTable({ title, color, noun, rows, total, error, debug, closed, onToggle, statusColor, statusText, dateLabel, valueLabel,
   cols }) {
-  const { fields: allFields, hidden, sort, setSort, hide, show, canEdit, canCreate, onCreate, onSaveCell, onSaveField, statuses, onSetTargetStatus, order, onReorder, targetStatuses, onAddTargetStatus, onUpdateTargetStatus, onDeleteTargetStatus, onUploadDocs, onDeleteDoc } = cols;
+  const { fields: allFields, hidden, sort, setSort, hide, show, canEdit, canCreate, onCreate, onSaveCell, onSaveField, statuses, onSetTargetStatus, order, onReorder, targetStatuses, onAddTargetStatus, onUpdateTargetStatus, onDeleteTargetStatus, onUploadDocs, onDeleteDoc, widths, onResize } = cols;
   // Older extra columns named "Target status" / "Lead Status" are replaced by the built-in ones below.
   const fields = allFields.filter((f) => !isStatusField(f) && !isLeadStatusField(f));
   const fieldMap = Object.fromEntries(fields.map((f) => [f.key, f]));
@@ -947,9 +1040,27 @@ function LeadTable({ title, color, noun, rows, total, error, debug, closed, onTo
     next.splice(next.indexOf(to) + (ordered.indexOf(from) < ordered.indexOf(to) ? 1 : 0), 0, from);
     onReorder(next);
   };
+  // Drag the right edge of a header cell to resize; double-click it to restore the default width.
+  const startResize = (e, k, from) => {
+    e.preventDefault(); e.stopPropagation();
+    const x0 = e.clientX;
+    const move = (ev) => onResize(k, from + ev.clientX - x0);
+    const up = () => { document.removeEventListener("mousemove", move); document.removeEventListener("mouseup", up); document.body.style.cursor = ""; };
+    document.body.style.cursor = "col-resize";
+    document.addEventListener("mousemove", move);
+    document.addEventListener("mouseup", up);
+  };
+  const grip = (k, w) => (
+    <span role="separator" aria-orientation="vertical" aria-label="Resize column" title="Drag to resize, double-click to reset"
+      draggable={false} onMouseDown={(e) => startResize(e, k, w)} onDoubleClick={() => onResize(k, null)}
+      onClick={(e) => e.stopPropagation()}
+      style={{ position: "absolute", right: 0, top: 0, bottom: 0, width: 7, cursor: "col-resize", zIndex: 3 }} />
+  );
   const labelOf = (k) => (fieldMap[k] ? fieldMap[k].label : k === "date" ? dateLabel : k === "value" ? valueLabel : LCOL[k][0]);
-  const widthOf = (k) => (fieldMap[k] ? 150 : LCOL[k][1]);
-  const style = { gridTemplateColumns: `30px 240px 38px ${shown.map((k) => `${widthOf(k)}px`).join(" ")} 46px` };
+  const widthOf = (k) => widths[k] ?? (fieldMap[k] ? 150 : LCOL[k][1]);
+  const nameW = widths.name ?? 240;
+  const colItems = ordered.map((k) => [k, labelOf(k)]);   // every column, in table order (for "Edit columns")
+  const style = { gridTemplateColumns: `30px ${nameW}px 38px ${shown.map((k) => `${widthOf(k)}px`).join(" ")} 46px` };
   const hiddenList = [...LCOL_ORDER.filter((k) => hidden.has(k)).map((k) => [k, labelOf(k)]),
     ...fields.filter((f) => hidden.has(f.key)).map((f) => [f.key, f.label])];
   const sorted = useMemo(() => {
@@ -1013,6 +1124,7 @@ function LeadTable({ title, color, noun, rows, total, error, debug, closed, onTo
         <button type="button" className="db-gchev" aria-expanded={!closed} aria-label={closed ? "Expand group" : "Collapse group"} onClick={onToggle}>
           <span style={{ display: "inline-block", transform: closed ? "rotate(-90deg)" : "none" }}><I n="chev" /></span>
         </button>
+        <ColumnsMenu items={colItems} hidden={hidden} onHide={hide} onShow={show} />
         <span className="db-gt">{title}</span>
         <span className="db-gcount">{n} {n === 1 ? "Lead" : "Leads"}{total > n ? ` of ${total}` : ""}</span>
         <AddColumn hasStatus={fields.some(isStatusField)} hidden={hiddenList} onShow={show} canCreate={canCreate} onCreate={onCreate} />
@@ -1021,7 +1133,8 @@ function LeadTable({ title, color, noun, rows, total, error, debug, closed, onTo
         <div className="db-table">
           <div className="db-row db-head" style={style}>
             <span className="db-c ctr h" />
-            <span className="db-c ctr h">
+            <span className="db-c ctr h" style={{ position: "relative" }}>
+              {grip("name", nameW)}
               <HeadMenu label={`Lead${arrow("name")}`}>{() => (<>
                 <button type="button" className="db-opt" onClick={() => setSort({ key: "name", dir: "asc" })}>Sort A → Z</button>
                 <button type="button" className="db-opt" onClick={() => setSort({ key: "name", dir: "desc" })}>Sort Z → A</button>
@@ -1041,6 +1154,7 @@ function LeadTable({ title, color, noun, rows, total, error, debug, closed, onTo
                   boxShadow: drag && over === k && drag !== k
                     ? `inset ${ordered.indexOf(drag) < ordered.indexOf(k) ? "-" : ""}3px 0 0 #00c875` : undefined,
                 }}>
+                {grip(k, widthOf(k))}
                 <span aria-hidden="true" style={{ position: "absolute", left: 4, top: 0, bottom: 0, display: "flex", alignItems: "center", opacity: 0.4, fontSize: 11, letterSpacing: -2, pointerEvents: "auto" }}>⋮⋮</span>
                 <HeadMenu label={`${labelOf(k)}${arrow(k)}`}>{() => (<>
                   <button type="button" className="db-opt" onClick={() => setSort({ key: k, dir: "asc" })}>Sort ascending</button>
@@ -1185,6 +1299,57 @@ function Group({ g, closed, onToggle }) {
   );
 }
 
+// Keeps each table's column header in view while the page scrolls. The board scrolls sideways inside .db-scroll,
+// and that stops CSS "position: sticky" from following the page, so the header row is moved by script instead.
+// It stays inside its own table, stops above the summary row, and sits below any fixed top bar.
+function useStickyHeads(ref, deps) {
+  useEffect(() => {
+    const root = ref.current;
+    if (!root) return undefined;
+    let scroller = root.parentElement;
+    while (scroller && scroller !== document.documentElement) {
+      if (!scroller.classList.contains("db-scroll") && /(auto|scroll|overlay)/.test(getComputedStyle(scroller).overflowY)) break;
+      scroller = scroller.parentElement;
+    }
+    const target = !scroller || scroller === document.documentElement || scroller === document.body ? window : scroller;
+    const overlay = (top) => {
+      const x = Math.min(Math.max(root.getBoundingClientRect().left + 30, 1), window.innerWidth - 1);
+      const el = document.elementFromPoint(x, Math.max(top, 0) + 2);
+      if (!el || root.contains(el)) return 0;
+      for (let n = el; n && n !== document.body; n = n.parentElement) {
+        const pos = getComputedStyle(n).position;
+        if (pos === "sticky" || pos === "fixed") return Math.min(Math.max(n.getBoundingClientRect().bottom - top, 0), 160);
+      }
+      return 0;
+    };
+    let raf = 0;
+    const apply = () => {
+      raf = 0;
+      const top = target === window ? 0 : target.getBoundingClientRect().top;
+      const edge = top + overlay(top);
+      root.querySelectorAll(".db-table").forEach((table) => {
+        const head = table.querySelector(":scope > .db-head");
+        if (!head) return;
+        const sum = table.lastElementChild && table.lastElementChild.classList.contains("db-sum") ? table.lastElementChild.offsetHeight : 0;
+        const room = table.offsetHeight - head.offsetHeight - sum;
+        const y = Math.min(Math.max(edge - table.getBoundingClientRect().top, 0), Math.max(room, 0));
+        head.style.transform = y > 0 ? `translateY(${y}px)` : "";
+      });
+    };
+    const queue = () => { if (!raf) raf = requestAnimationFrame(apply); };
+    target.addEventListener("scroll", queue, { passive: true });
+    window.addEventListener("resize", queue);
+    apply();
+    return () => {
+      target.removeEventListener("scroll", queue);
+      window.removeEventListener("resize", queue);
+      if (raf) cancelAnimationFrame(raf);
+      root.querySelectorAll(".db-head").forEach((h) => { h.style.transform = ""; });
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, deps);
+}
+
 export default function DealsBoard({ canEdit = false, canEditTargets = false, canCancel = false, onEditTarget, onNew, reloadKey = 0 }) {
   const thisYear = new Date().getFullYear();
   const [year, setYear] = useState(thisYear);
@@ -1207,6 +1372,16 @@ export default function DealsBoard({ canEdit = false, canEditTargets = false, ca
   const [tstatuses, setTstatuses] = useState([]);          // statuses defined for the Target status column
   const [order, setOrder] = useState(() => {
     try { const v = JSON.parse(localStorage.getItem("tm-board-col-order") || "[]"); return Array.isArray(v) ? v : []; } catch { return []; }
+  });
+  // Column widths the user dragged (px), keyed by column key; saved in this browser.
+  const [widths, setWidths] = useState(() => {
+    try { const v = JSON.parse(localStorage.getItem("tm-board-col-widths") || "{}"); return v && typeof v === "object" ? v : {}; } catch { return {}; }
+  });
+  const resizeCol = (key, w) => setWidths((cur) => {
+    const next = { ...cur };
+    if (w == null) delete next[key]; else next[key] = Math.round(Math.min(600, Math.max(60, w)));
+    try { localStorage.setItem("tm-board-col-widths", JSON.stringify(next)); } catch { /* storage unavailable */ }
+    return next;
   });
   const reorderCols = (next) => {
     setOrder(next);
@@ -1292,7 +1467,7 @@ export default function DealsBoard({ canEdit = false, canEditTargets = false, ca
     const drop = (list) => list.map((l) => (l.id === lead.id ? { ...l, documents: (l.documents || []).filter((x) => x.id !== doc.id) } : l));
     setS((o) => ({ ...o, leads: drop(o.leads), won: drop(o.won) }));
   };
-  const cols = { onUploadDocs: uploadDocs, onDeleteDoc: deleteDoc, statuses, targetStatuses: tstatuses, onAddTargetStatus: addTargetStatus, onUpdateTargetStatus: updateTargetStatus, onDeleteTargetStatus: deleteTargetStatus, order, onReorder: reorderCols, onSetTargetStatus: setTargetStatus, onSaveField: saveField, fields, hidden, sort, setSort, hide: hideCol, show: showCol, canEdit: leadCan.edit, canCreate: leadCan.fields, onCreate: createCol, onSaveCell: saveCell };
+  const cols = { onUploadDocs: uploadDocs, onDeleteDoc: deleteDoc, statuses, targetStatuses: tstatuses, onAddTargetStatus: addTargetStatus, onUpdateTargetStatus: updateTargetStatus, onDeleteTargetStatus: deleteTargetStatus, order, onReorder: reorderCols, widths, onResize: resizeCol, onSetTargetStatus: setTargetStatus, onSaveField: saveField, fields, hidden, sort, setSort, hide: hideCol, show: showCol, canEdit: leadCan.edit, canCreate: leadCan.fields, onCreate: createCol, onSaveCell: saveCell };
 
   useEffect(() => {
     let alive = true;
@@ -1427,9 +1602,11 @@ export default function DealsBoard({ canEdit = false, canEditTargets = false, ca
 
   const toggle = (set, setter, v) => { const next = new Set(set); if (next.has(v)) next.delete(v); else next.add(v); setter(next); };
   const filtered = people.size > 0 || stages.size > 0 || q.trim() !== "";
+  const boardRef = useRef(null);
+  useStickyHeads(boardRef, [s.loading, s.leads, s.won, s.deals, groupBy, closed, q, people, stages]);
 
   return (
-    <div className="db" style={{ "--cols": WIDTHS }}>
+    <div className="db" ref={boardRef} style={{ "--cols": WIDTHS }}>
       <div className="db-bar">
         {canEdit && <button type="button" className="db-new" onClick={onNew}>Set target</button>}
         {showSearch ? (
@@ -1479,8 +1656,11 @@ export default function DealsBoard({ canEdit = false, canEditTargets = false, ca
 
       {s.loading ? <div className="db-state" role="status">Loading deals…</div> : (
         <div className="db-scroll">
-          <ClosedLeadsGroup cols={cols} rows={visibleWon} total={s.wonTotal} error={s.wonError} debug={s.wonDebug} closed={!!closed.won}
-            onToggle={() => setClosed((c) => ({ ...c, won: !c.won }))} />
+          {/* No closed leads at all this year (and no load error): show nothing instead of an empty table. */}
+          {(s.won.length > 0 || s.wonError) && (
+            <ClosedLeadsGroup cols={cols} rows={visibleWon} total={s.wonTotal} error={s.wonError} debug={s.wonDebug} closed={!!closed.won}
+              onToggle={() => setClosed((c) => ({ ...c, won: !c.won }))} />
+          )}
           <LeadsGroup cols={cols} rows={visibleLeads} total={s.leadsTotal} error={s.leadsError} debug={s.leadsDebug} closed={!!closed.leads}
             onToggle={() => setClosed((c) => ({ ...c, leads: !c.leads }))} />
           {s.deals.length === 0 && !s.error && (

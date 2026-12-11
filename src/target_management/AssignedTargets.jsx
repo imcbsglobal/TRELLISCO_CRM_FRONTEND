@@ -122,6 +122,36 @@ export default function AssignedTargets({ canEdit = false, onEdit, onNew, reload
   const shownDeals = pickedKeys ? dealList.filter((d) => pickedKeys.has(d.ownerKey)) : dealList;
   const hints = [...new Set(liveRows.map((r) => deals.byRow[r.id]?.hint).filter(Boolean))];
   const statusOf = (o) => (o.drafts === 0 ? "Live" : o.drafts === o.total ? "Draft" : "Part draft");
+  // Target flow: Draft -> Live (nothing won yet) -> In progress (some won) -> Achieved (won value reached the target)
+  const flowOf = (o) => {
+    const st = statusOf(o);
+    if (st === "Draft") return ["Draft", "DRAFT"];
+    if (st === "Part draft") return ["Part draft", "PARTIALLY_ACHIEVED"];
+    if (o.amount > 0 && o.wonValue >= o.amount) return ["Achieved", "ACHIEVED"];
+    if (o.wonValue > 0) return ["In progress", "IN_PROGRESS"];
+    return ["Live", "ACTIVE"];
+  };
+  // Summary of everything on screen (type / year / month filters). Top-level owners already include their distributed staff.
+  const kpi = useMemo(() => {
+    const all = flat(owners);
+    const live = all.filter((o) => o.drafts < o.total);
+    const assigned = owners.reduce((t, o) => t + o.amount, 0);
+    const achieved = owners.reduce((t, o) => t + o.wonValue, 0);
+    return {
+      active: rows.filter((r) => r.status !== "DRAFT" && r.status !== "CANCELLED").length,
+      drafts: rows.filter((r) => r.status === "DRAFT").length,
+      owners: all.length,
+      reached: live.filter((o) => o.amount > 0 && o.wonValue >= o.amount).length,
+      assigned, achieved,
+      remaining: Math.max(0, assigned - achieved),
+      over: Math.max(0, achieved - assigned),
+      p: assigned > 0 ? (achieved / assigned) * 100 : 0,
+      won: dealList.filter((d) => d.kind === "won").length,
+      open: dealList.filter((d) => d.kind === "open").length,
+      openValue: dealList.filter((d) => d.kind === "open").reduce((t, d) => t + num(d.value), 0),
+    };
+  }, [owners, rows, dealList]); // eslint-disable-line
+  const busy = deals.loading;
 
   return (
     <div className="tm4">
@@ -146,10 +176,25 @@ export default function AssignedTargets({ canEdit = false, onEdit, onNew, reload
       {!deals.loading && deals.error && <ErrorState message={`Deals could not be loaded: ${deals.error}`} onRetry={() => setTick((t) => t + 1)} />}
       {s.loading ? <div className="cd-card"><Skeleton rows={4} h={26} /></div> : (
         <>
+          <div className="tm4-kpis">
+            <div className="tm4-kpi"><small>Active targets</small><strong>{kpi.active}</strong>
+              <span>{kpi.owners} owner{kpi.owners === 1 ? "" : "s"}{kpi.drafts > 0 ? ` · ${kpi.drafts} draft` : ""}</span></div>
+            <div className="tm4-kpi"><small>Assigned target</small><strong>{money(kpi.assigned)}</strong>
+              <span>{kpi.reached} of {kpi.owners} achieved</span></div>
+            <div className="tm4-kpi good"><small>Achieved (won)</small><strong>{busy ? "…" : money(kpi.achieved)}</strong>
+              <span>{busy ? " " : `${kpi.won} won deal${kpi.won === 1 ? "" : "s"} · ${pct(kpi.p)} of target`}</span></div>
+            <div className={`tm4-kpi${!busy && kpi.assigned > 0 && kpi.remaining === 0 ? " good" : " warn"}`}>
+              <small>{!busy && kpi.assigned > 0 && kpi.remaining === 0 ? "Target exceeded by" : "Remaining target"}</small>
+              <strong>{busy ? "…" : money(kpi.remaining > 0 ? kpi.remaining : kpi.over)}</strong>
+              <span>{kpi.remaining > 0 ? "still to be closed" : kpi.assigned > 0 ? "all targets reached" : "no target set"}</span></div>
+            <div className="tm4-kpi"><small>Open pipeline</small><strong>{busy ? "…" : money(kpi.openValue)}</strong>
+              <span>{busy ? " " : `${kpi.open} open deal${kpi.open === 1 ? "" : "s"}`}</span></div>
+          </div>
+
           <div className="tm4-card">
             <div className="tm4-row tm4-head">
               <span>Owner</span><span className="r">Deals</span><span className="r">Deal value</span>
-              <span className="r">Target</span><span>Progress</span><span className="r">% of target</span>
+              <span className="r">Target</span><span className="r">Remaining</span><span>Progress</span><span className="r">% of target</span>
               <span className="r">
                 {canEdit && <button type="button" className="cd-btn sm" onClick={onNew}>Set target</button>}
               </span>
@@ -161,6 +206,8 @@ export default function AssignedTargets({ canEdit = false, onEdit, onNew, reload
               return list.map((o) => {
                 const p = o.amount > 0 ? (o.wonValue / o.amount) * 100 : 0;
                 const status = statusOf(o);
+                const [flowLabel, flowClass] = flowOf(o);
+                const left = Math.max(0, o.amount - o.wonValue);
                 const open = !closed[o.key];
                 return (
                   <div key={o.key} className={`tm4-group${depth ? " sub" : ""}`}>
@@ -175,7 +222,7 @@ export default function AssignedTargets({ canEdit = false, onEdit, onNew, reload
                         ) : <span className="tm4-tog" />}
                         <Avatar name={o.name} /><span className="tm3-nm">{o.name}</span>
                         <span className="tm-hint">{ROLE_LABEL[o.role] || (o.key === "company" ? "" : pretty(o.level))}</span>
-                        <span className={`tm-pill ${status === "Draft" ? "DRAFT" : status === "Live" ? "ACTIVE" : "PARTIALLY_ACHIEVED"}`}>{status}</span>
+                        <span className={`tm-pill ${flowClass}`}>{flowLabel}</span>
                         {o.kids.length > 0 && (
                           <small className="tm4-split" title="Amount this person has split among their team">
                             Distributed {money(o.given)} of {money(o.amount)} · {o.kids.length} staff
@@ -185,6 +232,7 @@ export default function AssignedTargets({ canEdit = false, onEdit, onNew, reload
                       <span className="r">{status === "Draft" ? "–" : o.won}</span>
                       <span className="r">{status === "Draft" ? "–" : money(o.wonValue)}</span>
                       <span className="r"><strong>{o.amount > 0 ? money(o.amount) : "–"}</strong></span>
+                      <span className="r">{status === "Draft" || !(o.amount > 0) ? "–" : left > 0 ? money(left) : <span className="tm4-done">Achieved</span>}</span>
                       <span>
                         <div className="tm-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(p)}>
                           <div className={`tm-fill ${toneOf(p)}`} style={{ width: `${Math.min(100, p)}%` }} />

@@ -379,7 +379,18 @@ export default function LeadWorkspace({ source: fixedSource = "", title = "Leads
   const teams = teamOpts.data?.teams || [];
   // The organization's own columns ("Add column"): shown after the built-in ones, each with its own cell type.
   const customFields = options.data?.custom_fields || [];
-  const allCols = [...COLS, ...customFields.map((f) => [f.label, 170])];
+  // Header text doubles as the column identity (React keys, hidden/width settings), so it must be unique:
+  // a custom column named like a built-in one (e.g. "Team") gets a " (custom)" suffix.
+  const allCols = (() => {
+    const used = new Set(COLS.map(([h]) => h));
+    const extra = customFields.map((f) => {
+      let label = f.label, n = 1;
+      while (used.has(label)) label = `${f.label} (custom${n > 1 ? ` ${n}` : ""})`, n++;
+      used.add(label);
+      return [label, 170];
+    });
+    return [...COLS, ...extra];
+  })();
 
   const [search, setSearch] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);

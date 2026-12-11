@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { Navigate, Route, Routes, useNavigate, useOutletContext } from "react-router-dom";
+import { Navigate, Outlet, Route, Routes, useNavigate, useOutletContext } from "react-router-dom";
 import { getSession, logoutRequest } from "../components/loginpage/crmAuth";
 import Layout from "./Layout";
 import { firstPath } from "./menu";
@@ -24,6 +24,7 @@ import { LEAD_CSS } from "../lead_managements/leadStyles";
 import LeadManagementRoutes from "../lead_managements";
 import ActivityManagementRoutes from "../activity_management";
 import ReportsRoutes from "../reports_analytics";
+import GlobalAssistant from "../reports_analytics/GlobalAssistant";
 import TargetManagement from "../target_management/TargetManagement";
 import { TARGET_CSS } from "../target_management/targetStyles";
 import {
@@ -46,6 +47,13 @@ function Home() {
   if (perms["dashboard.view"]) return <Overview />;
   const to = firstPath(perms);
   return to ? <Navigate to={to} replace /> : <ErrorState message="Your account has no module access yet." />;
+}
+
+// Wraps every page of the shell: passes the layout's context on to the page and adds CIRA AI on all of them.
+// It sits inside Layout's outlet, so the assistant is inside .cd-root and gets the dashboard colours.
+function WithAssistant() {
+  const ctx = useOutletContext();
+  return <><Outlet context={ctx} /><GlobalAssistant /></>;
 }
 
 function NotFound() {
@@ -83,36 +91,38 @@ function Shell({ session }) {
     content = (
       <Routes>
         <Route element={<Layout me={me} session={session} onSignOut={signOut} />}>
-          <Route index element={<Home />} />
-          <Route path="analytics" element={<Navigate to="/dashboard" replace />} />
-          <Route path="users" element={<Guard perm="user_management.view"><Users /></Guard>} />
-          <Route path="users/add" element={<Navigate to="/dashboard/users" replace />} />
-          <Route path="roles" element={<Guard perm="user_management.view"><Roles /></Guard>} />
-          <Route path="teams/overview" element={<Guard perm="team_management.view"><TeamDashboard /></Guard>} />
-          <Route path="teams/new" element={<Guard perm="team_management.create"><CreateTeam /></Guard>} />
-          <Route path="teams" element={<Guard perm="team_management.view"><AllTeams /></Guard>} />
-          <Route path="teams/leaders" element={<Guard perm="team_management.assign"><TeamLeaderAssignment /></Guard>} />
-          <Route path="teams/members" element={<Guard perm="team_management.assign"><TeamMemberAssignment /></Guard>} />
-          <Route path="teams/hierarchy" element={<Guard perm="team_management.view"><TeamHierarchy /></Guard>} />
-          <Route path="teams/activity" element={<Guard perm="team_management.view"><TeamActivityHistory /></Guard>} />
-          <Route path="teams/:id" element={<Guard perm="team_management.view"><TeamDetails /></Guard>} />
-          <Route path="team-project/*" element={<Guard perm="project_management.view"><Guard perm="team_management.view"><TeamProjectRoutes /></Guard></Guard>} />
-          <Route path="project-management/*" element={<Guard perm="project_management.view"><ProjectManagementRoutes /></Guard>} />
-          <Route path="lead-management/*" element={<Guard perm="lead_management.view"><LeadManagementRoutes /></Guard>} />
-          <Route path="activity-management/*" element={<Guard perm="activity_management.view"><ActivityManagementRoutes /></Guard>} />
-          <Route path="target-management" element={<Guard perm="target_management.view"><TargetManagement key="all" /></Guard>} />
-          <Route path="target-management/employee" element={<Guard perm="target_management.view"><TargetManagement key="employee" level="EMPLOYEE" /></Guard>} />
-          <Route path="target-management/team" element={<Guard perm="target_management.view"><TargetManagement key="team" level="TEAM" /></Guard>} />
-          <Route path="target-management/project" element={<Guard perm="target_management.view"><TargetManagement key="project" level="PROJECT" /></Guard>} />
-          {/* Targets views: the backend permission gate first, then the role gate for each page */}
-          <Route path="targets" element={<Guard perm="target_management.view"><TargetsLayout /></Guard>}>
-            <Route index element={<RoleGuard allow={LEADERS}><TargetsDashboard /></RoleGuard>} />
-            <Route path="set" element={<RoleGuard allow={LEADERS}><SetTargets /></RoleGuard>} />
-            <Route path="team" element={<RoleGuard allow={LEADERS}><TeamTargets /></RoleGuard>} />
-            <Route path="my" element={<RoleGuard allow={[...LEADERS, "USER"]}><MyTarget /></RoleGuard>} />
+          <Route element={<WithAssistant />}>
+            <Route index element={<Home />} />
+            <Route path="analytics" element={<Navigate to="/dashboard" replace />} />
+            <Route path="users" element={<Guard perm="user_management.view"><Users /></Guard>} />
+            <Route path="users/add" element={<Navigate to="/dashboard/users" replace />} />
+            <Route path="roles" element={<Guard perm="user_management.view"><Roles /></Guard>} />
+            <Route path="teams/overview" element={<Guard perm="team_management.view"><TeamDashboard /></Guard>} />
+            <Route path="teams/new" element={<Guard perm="team_management.create"><CreateTeam /></Guard>} />
+            <Route path="teams" element={<Guard perm="team_management.view"><AllTeams /></Guard>} />
+            <Route path="teams/leaders" element={<Guard perm="team_management.assign"><TeamLeaderAssignment /></Guard>} />
+            <Route path="teams/members" element={<Guard perm="team_management.assign"><TeamMemberAssignment /></Guard>} />
+            <Route path="teams/hierarchy" element={<Guard perm="team_management.view"><TeamHierarchy /></Guard>} />
+            <Route path="teams/activity" element={<Guard perm="team_management.view"><TeamActivityHistory /></Guard>} />
+            <Route path="teams/:id" element={<Guard perm="team_management.view"><TeamDetails /></Guard>} />
+            <Route path="team-project/*" element={<Guard perm="project_management.view"><Guard perm="team_management.view"><TeamProjectRoutes /></Guard></Guard>} />
+            <Route path="project-management/*" element={<Guard perm="project_management.view"><ProjectManagementRoutes /></Guard>} />
+            <Route path="lead-management/*" element={<Guard perm="lead_management.view"><LeadManagementRoutes /></Guard>} />
+            <Route path="activity-management/*" element={<Guard perm="activity_management.view"><ActivityManagementRoutes /></Guard>} />
+            <Route path="target-management" element={<Guard perm="target_management.view"><TargetManagement key="all" /></Guard>} />
+            <Route path="target-management/employee" element={<Guard perm="target_management.view"><TargetManagement key="employee" level="EMPLOYEE" /></Guard>} />
+            <Route path="target-management/team" element={<Guard perm="target_management.view"><TargetManagement key="team" level="TEAM" /></Guard>} />
+            <Route path="target-management/project" element={<Guard perm="target_management.view"><TargetManagement key="project" level="PROJECT" /></Guard>} />
+            {/* Targets views: the backend permission gate first, then the role gate for each page */}
+            <Route path="targets" element={<Guard perm="target_management.view"><TargetsLayout /></Guard>}>
+              <Route index element={<RoleGuard allow={LEADERS}><TargetsDashboard /></RoleGuard>} />
+              <Route path="set" element={<RoleGuard allow={LEADERS}><SetTargets /></RoleGuard>} />
+              <Route path="team" element={<RoleGuard allow={LEADERS}><TeamTargets /></RoleGuard>} />
+              <Route path="my" element={<RoleGuard allow={[...LEADERS, "USER"]}><MyTarget /></RoleGuard>} />
+            </Route>
+            <Route path="reports/*" element={<Guard perm="reports.view"><ReportsRoutes /></Guard>} />
+            <Route path="*" element={<NotFound />} />
           </Route>
-          <Route path="reports/*" element={<Guard perm="reports.view"><ReportsRoutes /></Guard>} />
-          <Route path="*" element={<NotFound />} />
         </Route>
       </Routes>
     );

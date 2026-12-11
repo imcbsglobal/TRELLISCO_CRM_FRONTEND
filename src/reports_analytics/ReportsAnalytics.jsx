@@ -3,9 +3,10 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import { ChevronLeft, Download, Printer, RotateCcw, Search } from "lucide-react";
 import { EmptyState, ErrorState, LoadingState, PageHeader, Pagination } from "../ceo_section/ui";
 import "./ReportsAnalytics.scss";
+import ReportsAssistant from "./ReportsAssistant";
 import { downloadReport, getEmployee, getMeta, getReport } from "./reportsApi";
+import { BASE, employeePath, groupOf, pathFor } from "./reportRoutes";
 
-const BASE = "/dashboard/reports";
 // Where a record opens from a table. These go to the list pages from your menu; point them at detail routes if you have them.
 const RECORD_ROUTES = {
   lead: () => "/dashboard/lead-management/leads",
@@ -265,6 +266,29 @@ function Table({ data, sp, setParam, onDrill }) {
   );
 }
 
+// ---------------------------------------------------------------- tabs (reports grouped under one sidebar item)
+function ReportTabs({ category, meta, sp }) {
+  const group = groupOf(category);
+  if (!group) return null;
+  const open = new Set((meta?.reports || []).filter((r) => r.available).map((r) => r.slug));
+  const tabs = group.tabs.filter((t) => open.has(t.slug));
+  if (tabs.length < 2) return null;
+  const active = category === "employee" ? "employees" : category;
+  const carry = new URLSearchParams();
+  CARRY.forEach((k) => sp.get(k) && carry.set(k, sp.get(k))); // the period and people filters follow you to the next tab
+  const qs = carry.toString();
+  return (
+    <nav className="ra-tabs" aria-label="Report views">
+      {tabs.map((t) => (
+        <Link key={t.slug} to={`${BASE}/${t.path}${qs ? `?${qs}` : ""}`}
+          className={`ra-tab${t.slug === active ? " is-active" : ""}`} aria-current={t.slug === active ? "page" : undefined}>
+          {t.label}
+        </Link>
+      ))}
+    </nav>
+  );
+}
+
 // ---------------------------------------------------------------- filters
 function Select({ label, value, onChange, options, blank = "All" }) {
   return (
@@ -371,7 +395,7 @@ export default function ReportsAnalytics({ category = "dashboard" }) {
     const next = new URLSearchParams();
     CARRY.forEach((k) => sp.get(k) && next.set(k, sp.get(k)));
     Object.entries(d.params || {}).forEach(([k, v]) => v !== null && v !== undefined && next.set(k, String(v)));
-    const path = d.report === "employee" ? `${BASE}/employees/${d.id}` : d.report === "dashboard" ? BASE : `${BASE}/${d.report}`;
+    const path = d.report === "employee" ? employeePath(d.id) : pathFor(d.report);
     const qs = next.toString();
     navigate(qs ? `${path}?${qs}` : path);
   };
@@ -414,11 +438,12 @@ export default function ReportsAnalytics({ category = "dashboard" }) {
       <PageHeader title={data?.title || "Reports and analytics"} sub={data?.filters_text ? `Showing: ${data.filters_text}` : undefined} actions={actions} />
       {metaError && <ErrorState message={metaError} />}
       {notice && <ErrorState message={notice} />}
+      {meta && <ReportTabs category={category} meta={meta} sp={sp} />}
       {meta && SHOW[category] && (
         <Filters key={sp.toString()} category={category} meta={meta} sp={sp} onApply={apply} onReset={() => setSp({})} />
       )}
       {category === "employee" && (
-        <button type="button" className="ra-link ra-back" onClick={() => navigate(`${BASE}/employees`)}><ChevronLeft size={15} aria-hidden="true" /> All employees</button>
+        <button type="button" className="ra-link ra-back" onClick={() => navigate(pathFor("employees"))}><ChevronLeft size={15} aria-hidden="true" /> All employees</button>
       )}
       {loading && <LoadingState text="Loading report…" />}
       {result.key === key && result.error && <ErrorState message={result.error} onRetry={() => setResult({ key: "", data: null, error: "" })} />}
@@ -432,6 +457,7 @@ export default function ReportsAnalytics({ category = "dashboard" }) {
           {data.notes.map((n) => <p key={n} className="ra-note">{n}</p>)}
         </div>
       )}
+      {meta && <ReportsAssistant category={category} id={id} params={params} reports={meta.reports} onOpen={(slug) => drill({ report: slug })} />}
     </div>
   );
 }

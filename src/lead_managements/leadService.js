@@ -70,6 +70,23 @@ export const leadService = {
   setFollowStage: (id, stage) => post(`/${id}/follow-stage/`, { stage }),   // stage: NEW | ATTEMPT | CONNECTED
   completeFollowUp: (id, fid, body) => post(`/${id}/follow-ups/${fid}/complete/`, body),
 
+  whatsapp: (id) => lapi(`/${id}/whatsapp/`),                      // -> { phone, configured, messages[] }
+  sendWhatsapp: (id, { message = "", file = null }) => {           // a file goes as multipart, plain text as JSON
+    if (!file) return post(`/${id}/whatsapp/`, { message });
+    const fd = new FormData();
+    fd.append("file", file);
+    if (message) fd.append("message", message);
+    return lapi(`/${id}/whatsapp/`, { method: "POST", body: fd });
+  },
+
+  // New customer WhatsApp messages after message id `after` (used by WhatsAppNotifier). Not under /leads/, so it has
+  // its own request: GET /api/central-users/lead-management/whatsapp-inbox/?after=<id>
+  whatsappInbox: async (after = 0) => {
+    const res = await authedRequest(`/lead-management/whatsapp-inbox/${qs({ after })}`);
+    if (!res.ok) throw Object.assign(new Error(`Request failed (HTTP ${res.status}).`), { status: res.status });
+    return res.data;                                               // -> { latest_id, messages[] }
+  },
+
   // Assignment pickers come from the lead API (scoped for the caller, and a team leader gets their own team),
   // so they work for anyone holding lead_management.assign, with or without Team Management access.
   teams: async () => (await lapi("/assignment-options/")).teams || [],

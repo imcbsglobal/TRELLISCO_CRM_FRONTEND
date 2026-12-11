@@ -6,6 +6,7 @@ import {
 } from "./leadConstants";
 import { ErrorState, FormModal, LoadingState, Modal } from "./leadParts";
 import { ActivityBar, Icon, LabelCell, TextCell } from "./boardCells";
+import WhatsAppPanel from "./WhatsAppPanel";
 
 const META = Object.fromEntries(ACTIVITY_MENU.map(([type, , icon, color]) => [type, { icon, color }]));
 const initials = (n = "") => n.split(" ").filter(Boolean).slice(0, 2).map((w) => w[0]).join("").toUpperCase() || "?";
@@ -214,6 +215,7 @@ export default function LeadOverview({ id, perms, onChange = () => {} }) {
               <div className="dt-tools">
                 {l.email ? <a className="cd-btn sm" href={`mailto:${l.email}`}>New email</a> : <button type="button" className="cd-btn sm" disabled>New email</button>}
                 {l.phone ? <a className="cd-btn ghost sm" href={`tel:${l.phone}`}>Call</a> : <button type="button" className="cd-btn ghost sm" disabled>Call</button>}
+                <button type="button" className="cd-btn sm wa-btn" disabled={!l.phone} onClick={() => setModal({ type: "whatsapp" })}>WhatsApp</button>
                 {canActivity && <button type="button" className="dt-tool" onClick={() => setModal({ type: "activity" })}>+ Add activity</button>}
                 {canFollowUp && !terminal && <button type="button" className="dt-tool" onClick={() => setModal({ type: "followup" })}>Schedule follow-up</button>}
                 <span className="dt-grow" />
@@ -336,6 +338,9 @@ export default function LeadOverview({ id, perms, onChange = () => {} }) {
         <FormModal title="Complete follow-up" submitLabel="Mark done" onClose={() => setModal(null)}
           fields={[{ name: "outcome", label: "Outcome" }]}
           onSubmit={form((b) => leadService.completeFollowUp(id, modal.fid, b), "Follow-up completed.")} />
+      )}
+      {modal?.type === "whatsapp" && (
+        <WhatsAppPanel lead={l} canSend={canActivity} onClose={() => setModal(null)} onSent={() => { setRev((r) => r + 1); onChange(); }} />
       )}
       {modal?.type === "convert" && (
         <ConvertModal id={id} initialMatches={modal.matches} onClose={() => setModal(null)} onDone={() => { done("Lead qualified and converted to customer."); celebrate(); }} />
