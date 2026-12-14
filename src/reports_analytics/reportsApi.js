@@ -1,7 +1,7 @@
 // Small API layer for Reports & Analytics. It reuses crmAuth.authedRequest, so token refresh works as everywhere else.
 // authedRequest puts "/central-users" in front of the path, so "/reports" lands on /api/central-users/reports/.
 import { authedRequest, getSession, messageFrom } from "../components/loginpage/crmAuth";
-import { CENTRAL_USERS_API } from "./env"; // backend host comes from env.js (VITE_API_URL), never hardcoded here
+import { CENTRAL_USERS_API } from "../config/env"; // backend host comes from env.js (VITE_API_URL), never hardcoded here
 const ROOT = "/reports";
 
 export function toQuery(params = {}) {
@@ -98,12 +98,12 @@ export async function askAssistant({ category, id, filters, where, message, hist
 // Streaming version of askAssistant: the answer arrives piece by piece. The first line of the stream is JSON meta
 // ({screen}); a failure half way ends the stream with a marker and a message, which is thrown as an Error.
 const ERROR_MARK = "\u0000ERROR:";
-export async function askAssistantStream({ category, id, filters, where, message, history, voice = false, live = false, signal, onMeta, onText }) {
+export async function askAssistantStream({ category, id, filters, where, message, history, voice = false, live = false, replyLang, signal, onMeta, onText }) {
   const session = await freshSession();
   const res = await fetch(`${CENTRAL_USERS_API}/reports/assistant/`, {
     method: "POST",
     headers: { Authorization: `Bearer ${session.access}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ category, id, filters, where, message, history, voice, live, stream: true }),
+    body: JSON.stringify({ category, id, filters, where, message, history, voice, live, reply_lang: replyLang, stream: true }),
     signal,
   });
   if (!res.ok) {
@@ -145,6 +145,26 @@ export async function askAssistantStream({ category, id, filters, where, message
     }
     onText?.(chunk);
   }
+}
+
+// One sentence as MP3 from the server, for languages this browser has no speech voice for (Malayalam on Chrome).
+export async function speakText(text, lang) {
+  const session = await freshSession();
+  const res = await fetch(`${CENTRAL_USERS_API}/reports/assistant/speak/`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${session.access}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ text, lang }),
+  });
+  if (!res.ok) {
+    let data = null;
+    try {
+      data = await res.json();
+    } catch {
+      /* not JSON */
+    }
+    throw new Error(messageFrom(data, res.status));
+  }
+  return res.blob();
 }
 
 // Live conversation warm-up: the server builds the report context and primes the model's prompt cache, so the first

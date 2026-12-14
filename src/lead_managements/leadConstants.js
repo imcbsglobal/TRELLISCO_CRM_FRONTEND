@@ -52,7 +52,8 @@ export function applyCustomSources(list = []) {
 // No status is built in. The organization creates its own (key CUSTOM_<id>, from the API) and
 // applyCustomStatuses() fills these maps in place, so every page that reads them sees the current set.
 // KIND mirrors STATUS_KIND_CHOICES in constants.py: it is what gives a status its meaning.
-export const KIND = { OPEN: "Open", WON: "Won (converted)", LOST: "Lost", HOLD: "On hold" };
+export const KIND = { OPEN: "Open", PROG: "In progress", HOLD: "On hold", WON: "Qualified (converted)", LOST: "Lost" };
+export const isWorking = (kind) => kind === "OPEN" || kind === "PROG";   // statuses a lead is worked in
 export const STATUS = {};         // key -> label
 export const STATUS_COLOR = {};   // key -> colour
 export const STATUS_KIND = {};    // key -> OPEN | WON | LOST | HOLD

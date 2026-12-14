@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Headphones, Mic, MicOff, PhoneOff, Send, Sparkles, Square, Trash2, Volume2, VolumeX, X } from "lucide-react";
 import { useNavigate } from "react-router-dom";
-import { askAssistantStream, warmAssistant } from "./reportsApi";
+import { askAssistantStream, speakText, warmAssistant } from "./reportsApi";
 import "./ReportsAssistant.scss";
 
 // CIRA AI: a general AI assistant (like ChatGPT / Gemini) that also knows the user's reports.
@@ -48,6 +48,13 @@ function setVoice(u, lang, gender) {
   if (!want.length) u.pitch = gender === "m" ? 0.7 : 1.25; // no voice of that gender here: change the pitch instead
 }
 
+// Does this browser have a speech voice for the language? (An empty list means the voices have not loaded yet: assume yes.)
+const hasVoice = (lang) => {
+  if (!CAN_SPEAK) return false;
+  const all = window.speechSynthesis.getVoices();
+  return !all.length || all.some((v) => v.lang.replace("_", "-").toLowerCase().startsWith(lang.slice(0, 2).toLowerCase()));
+};
+
 const load = () => {
   try { return JSON.parse(sessionStorage.getItem(KEY)) || {}; } catch { return {}; }
 };
@@ -79,11 +86,12 @@ function menuItems() {
   });
   return out;
 }
-function findMenu(phrase, minScore = 60) {
+// Best match of a spoken phrase among { label, w, isLink } entries.
+function rank(list, phrase, minScore = 60) {
   const W = words(phrase);
   if (!W.length) return null;
   let best = null;
-  menuItems().forEach((it) => {
+  list.forEach((it) => {
     const L = it.w;
     if (!L.length) return;
     let score = 0;
@@ -95,10 +103,28 @@ function findMenu(phrase, minScore = 60) {
   });
   return best;
 }
-const subLinks = (el) => {
-  const box = el.closest("li") || el.parentElement;
-  return box ? [...box.querySelectorAll("a[href]")].filter((a) => a !== el).map((a) => (a.innerText || a.textContent || "").replace(/\s+/g, " ").trim()).filter(Boolean) : [];
-};
+const findMenu = (phrase, minScore = 60) => rank(menuItems(), phrase, minScore);
+// The sub-menus of a menu group (the links inside it), each with its element so it can be clicked once chosen.
+function subItems(el) {
+  const ctl = el.getAttribute("aria-controls");
+  const box = (ctl && document.getElementById(ctl)) || el.closest("li") || el.parentElement;
+  const seen = new Set();
+  const out = [];
+  (box ? [...box.querySelectorAll("a[href]")] : []).forEach((a) => {
+    if (a === el || el.contains(a)) return;
+    const label = (a.innerText || a.textContent || "").replace(/\s+/g, " ").trim();
+    if (!label || label.length > 48 || seen.has(label.toLowerCase())) return;
+    seen.add(label.toLowerCase());
+    out.push({ el: a, label, isLink: true, w: words(label) });
+  });
+  return out;
+}
+const ORDINALS = { first: 0, "1st": 0, second: 1, "2nd": 1, third: 2, "3rd": 2, fourth: 3, "4th": 3, fifth: 4, "5th": 4, last: -1 };
+// How long to wait after the last heard word before the sentence counts as finished. A sentence that trails off
+// ("open the...") gets longer, so the assistant never jumps in while the person is still thinking.
+const DANGLING = /\b(open|go|to|the|a|an|and|or|of|my|me|in|for|on|please|then|show|take|with|that|which|is|um|uh)$/;
+const hold = (t) => (DANGLING.test(normU(t)) ? 3000 : 1800);
+
 // Text as it should be read aloud: no markdown marks, bullets or code.
 const spoken = (t) => t.replace(/```[\s\S]*?```/g, " ").replace(/[*`#]/g, "").replace(/^\s*[-•]\s+/gm, "")
   .replace(/^\s*(\d+)[.)]\s+/gm, "$1. ").replace(/\n+/g, ". ");
@@ -180,7 +206,7 @@ export default function ReportsAssistant({ category, id, params, where, starters
   const [lang, setLang] = useState(() => localStorage.getItem("ra-ai-lang") || "en-IN");
   const [gender, setGender] = useState(() => localStorage.getItem("ra-ai-gender") || "f"); // spoken voice: f = female, m = male
   const navigate = useNavigate();
-  const menuAsk = useRef(0); // until this time a bare menu name ("leads") is taken as the answer to "which one?"
+  const pending = useRef(null); // { label, subs, until, voice }: a menu whose sub-menu we asked about, waiting for the answer
   const end = useRef(null);
   const box = useRef(null);
   const rec = useRef(null);
@@ -188,6 +214,7 @@ export default function ReportsAssistant({ category, id, params, where, starters
   const silences = useRef(0);
   const lastReply = useRef(""); // what the assistant said last, to ignore its own voice if the mic hears it
   const startFails = useRef(0);
+  const audio = useRef(null); // MP3 being played when the server speaks for us
   const tts = useRef({ buf: "", pending: 0, ended: true, dead: true });
   // Latest values for callbacks fired by the speech APIs (they outlive a render).
   const live = useRef({});
@@ -206,7 +233,13 @@ export default function ReportsAssistant({ category, id, params, where, starters
   useEffect(() => { try { localStorage.setItem("ra-ai-cutin", cutIn ? "1" : "0"); } catch { /* storage blocked */ } }, [cutIn]);
 
   // ---------------------------------------------------------------- speaking (sentence by sentence)
+  const stopAudio = () => {
+    const a = audio.current;
+    audio.current = null;
+    if (a) { a.pause(); a.onended?.(); }
+  };
   const stopSpeaking = () => {
+    stopAudio();
     if (CAN_SPEAK) window.speechSynthesis.cancel();
     tts.current.dead = true;
     setSpeaking(false);
@@ -214,15 +247,39 @@ export default function ReportsAssistant({ category, id, params, where, starters
   const finishSpeech = (s) => {
     if (tts.current !== s || s.dead) return;
     setSpeaking(false);
-    if (live.current.handsFree) setTimeout(() => listen(), 600); // short pause so the end of its voice is not picked up
+    if (live.current.handsFree || pending.current?.voice) setTimeout(() => listen(), 600); // short pause so the end of its voice is not picked up
   };
   const startSpeech = () => {
+    stopAudio();
     if (CAN_SPEAK) window.speechSynthesis.cancel();
     tts.current = { buf: "", pending: 0, ended: false, dead: false, said: false };
   };
+  // The browser has no voice for this language (Malayalam on Chrome): fetch each sentence as MP3 from the server.
+  // Sentences are requested at once but played in order.
+  const speakRemote = (s, clean) => {
+    s.pending += 1;
+    s.said = true;
+    if (live.current.handsFree && !live.current.cutIn) abortListening();
+    const lang = live.current.lang;
+    const fetched = speakText(clean, lang).catch((e) => { if (tts.current === s && !s.dead) setError(e.message); return null; });
+    const play = (blob) => new Promise((resolve) => {
+      const url = URL.createObjectURL(blob);
+      const a = new Audio(url);
+      const end = () => { URL.revokeObjectURL(url); if (audio.current === a) audio.current = null; resolve(); };
+      a.onended = end;
+      a.onerror = end;
+      a.onplay = () => { if (tts.current === s && !s.dead) setSpeaking(true); };
+      audio.current = a;
+      a.play().catch(end);
+    });
+    s.chain = (s.chain || Promise.resolve())
+      .then(async () => { const blob = await fetched; if (blob && !s.dead) await play(blob); })
+      .finally(() => { s.pending -= 1; if (s.ended && s.pending === 0) finishSpeech(s); });
+  };
   const speakPiece = (s, piece) => {
     const clean = spoken(piece).trim();
-    if (!clean || !CAN_SPEAK) return;
+    if (!clean) return;
+    if (!hasVoice(live.current.lang)) { speakRemote(s, clean); return; } // no voice in this browser: the server speaks
     const u = new SpeechSynthesisUtterance(clean);
     setVoice(u, live.current.lang, live.current.gender);
     s.pending += 1;
@@ -281,12 +338,13 @@ export default function ReportsAssistant({ category, id, params, where, starters
   function listen(barge = false) {
     if (!SR || rec.current || live.current.muted) return;
     if (!barge) stopSpeaking();
+    if (pending.current) pending.current.until = Date.now() + 90000; // the menu question stays open while we wait
     const r = new SR();
     r.lang = live.current.lang;
     r.interimResults = true;
-    r.continuous = false;
+    r.continuous = true; // the browser must not end the turn at the first short pause: our own timer below decides
     let finalText = "";
-    let pause = null; // live conversation: send 0.6 s after the last word instead of waiting for the browser's slower end-of-speech
+    let pause = null; // the turn ends only after a quiet gap that follows the last word (longer if the sentence sounds unfinished)
     const interrupt = () => {
       if (!barge) return;
       barge = false;
@@ -304,7 +362,7 @@ export default function ReportsAssistant({ category, id, params, where, starters
       if (heard.length >= 3 && !echo(heard)) interrupt();
       setText(heard);
       clearTimeout(pause);
-      if (heard && !barge && live.current.handsFree) pause = setTimeout(() => { try { r.stop(); } catch { /* ended */ } }, 600);
+      if (heard && !barge) pause = setTimeout(() => { try { r.stop(); } catch { /* ended */ } }, hold(heard)); // new words cancel this timer
     };
     r.onerror = (e) => {
       if (e.error === "not-allowed" || e.error === "service-not-allowed") {
@@ -366,14 +424,21 @@ export default function ReportsAssistant({ category, id, params, where, starters
     lastReply.current = content;
     if (live.current.readAloud || live.current.handsFree) { startSpeech(); feedSpeech(`${content} `); endSpeech(); }
   };
+  // Reads out the sub-menus of a menu and waits for the answer (see the "pending" check in runCommand).
+  const askSub = (item, subs, viaVoice) => {
+    if (item.el.getAttribute("aria-expanded") === "false") item.el.click(); // show the group on screen too
+    pending.current = { label: item.label, subs, until: Date.now() + 90000, voice: viaVoice };
+    say(`${item.label} has ${subs.map((x) => x.label).join(", ")}. Which one should I open?`);
+  };
   const closePanel = () => {
+    pending.current = null;
     abort.current?.abort();
     abortListening();
     stopSpeaking();
     setHandsFree(false);
     setOpen(false);
   };
-  const runCommand = (said) => {
+  const runCommand = (said, viaVoice = false) => {
     const s = norm(said);
     if (/^(stop|stop talking|be quiet|quiet|silence)$/.test(s)) {
       abort.current?.abort();
@@ -385,6 +450,27 @@ export default function ReportsAssistant({ category, id, params, where, starters
     if (/^(end conversation|end call|stop listening|end live|end voice chat)$/.test(s)) { endLive(); return true; }
     if (/^(close|close assistant|hide|goodbye|bye|that is all|that s all)$/.test(s)) { closePanel(); return true; }
     const asUser = () => setMessages((x) => [...x, { role: "user", content: said }]);
+    // The answer to "which sub-menu?" is checked first, so "leads" means the sub-menu just offered and not the Leads report.
+    if (pending.current && Date.now() > pending.current.until) pending.current = null;
+    if (pending.current) {
+      const group = pending.current;
+      if (/^(cancel|never mind|nevermind|none|no|nothing|leave it|forget it)$/.test(s)) {
+        asUser(); pending.current = null; say("Okay, I will leave it there."); return true;
+      }
+      const ord = s.match(/\b(first|1st|second|2nd|third|3rd|fourth|4th|fifth|5th|last)\b/) || (s.split(" ").length <= 3 ? s.match(/\b([1-9])\b/) : null);
+      let pick = null;
+      if (ord) {
+        const n = ORDINALS[ord[1]] ?? Number(ord[1]) - 1;
+        pick = group.subs[n < 0 ? group.subs.length + n : n];
+      }
+      if (!pick) pick = rank(group.subs, s.replace(/^(?:please\s+)?(?:open|go to|goto|take me to|switch to|navigate to|visit|launch|click|select|choose)\s+(?:the\s+)?/, ""), 60);
+      if (pick) { asUser(); pending.current = null; say(`Opening ${pick.label}.`); pick.el.click(); return true; }
+      const verb = /^(open|go to|goto|take me to|switch to|navigate to|visit|launch|click|show)\b/.test(s);
+      if (!verb && s.split(" ").length <= 4) { // a short answer that matches nothing: ask again, do not guess
+        asUser(); say(`I could not find that in ${group.label}. You can say ${group.subs.map((x) => x.label).join(", ")}, or say cancel.`); return true;
+      }
+      pending.current = null; // something else entirely: carry on normally
+    }
     // back / forward / home
     if (/^(go back|back|previous page|go to previous page|take me back|navigate back|return|go to the previous page)$/.test(s)) {
       asUser();
@@ -407,23 +493,27 @@ export default function ReportsAssistant({ category, id, params, where, starters
         return true;
       }
     }
+    // "what menus do you have?"
+    if (s.split(" ").length <= 8 && /^(what|which|list|show|tell)\b.*\b(menus|sections|modules)\b/.test(s)) {
+      const labels = [...new Set(menuItems().map((x) => x.label))].slice(0, 12);
+      asUser();
+      say(labels.length ? `I can open ${labels.join(", ")}. Which one?` : "I could not find any menus on this page.");
+      return true;
+    }
     // any other menu of the CRM (sidebar items and their sub-menus)
     const mv = s.match(/^(?:open|go to|goto|take me to|switch to|navigate to|visit|launch|click)\s+(?:the\s+)?(.+)$/);
-    const followUp = Date.now() < menuAsk.current && s.split(" ").length <= 4;
-    const phrase = mv ? mv[1] : followUp ? s : null;
-    if (phrase) {
-      const item = findMenu(phrase, mv ? 60 : 80);
-      if (item && (mv || item.isLink)) {
+    if (mv) {
+      const item = findMenu(mv[1], 60);
+      if (item) {
         asUser();
-        menuAsk.current = 0;
+        const subs = subItems(item.el);
+        // a group, or anything the person called a "menu": ask which sub-menu instead of guessing
+        if (subs.length && (!item.isLink || /\bmenus?\b/.test(mv[1]))) { askSub(item, subs, viaVoice); return true; }
         if (item.isLink) { say(`Opening ${item.label}.`); item.el.click(); return true; }
-        const before = subLinks(item.el);
-        if (before.length) { menuAsk.current = Date.now() + 25000; say(`${item.label} has ${before.join(", ")}. Which one should I open?`); return true; }
         item.el.click(); // collapsed group: expand it, then read the sub-menus
         setTimeout(() => {
-          const subs = subLinks(item.el);
-          if (subs.length) { menuAsk.current = Date.now() + 25000; say(`${item.label} has ${subs.join(", ")}. Which one should I open?`); }
-          else say(`Opened ${item.label}.`);
+          const found = subItems(item.el);
+          if (found.length) askSub(item, found, viaVoice); else say(`Opened ${item.label}.`);
         }, 400);
         return true;
       }
@@ -432,7 +522,7 @@ export default function ReportsAssistant({ category, id, params, where, starters
   };
   const handle = (said, viaVoice = true) => {
     if (viaVoice && live.current.handsFree && echo(said)) { setTimeout(() => listen(playing()), 300); return; } // its own voice
-    if (!runCommand(said)) live.current.send(said, viaVoice);
+    if (!runCommand(said, viaVoice)) live.current.send(said, viaVoice);
   };
   live.current.handle = handle;
 
@@ -456,7 +546,7 @@ export default function ReportsAssistant({ category, id, params, where, starters
     try {
       // The screen being viewed (report, filters) travels with every question, so answers follow the user around.
       await askAssistantStream({
-        category, id, filters: params, where, message, history, signal: ctl.signal, voice: wantVoice,
+        category, id, filters: params, where, message, history, signal: ctl.signal, voice: wantVoice, replyLang: live.current.lang,
         live: live.current.handsFree,
         onMeta: (meta) => { screen = meta.screen || ""; },
         onText: (t) => { acc += t; lastReply.current = acc; show({ content: acc, streaming: true }); if (wantVoice) feedSpeech(t); },
@@ -527,7 +617,7 @@ export default function ReportsAssistant({ category, id, params, where, starters
       setHandsFree(true);
       warmAssistant({ category, id, filters: params, where }).catch(() => {}); // builds the context while the first question is spoken
       // Welcome the user first; the microphone opens by itself when the greeting has been spoken.
-      if (CAN_SPEAK) say(greeting(live.current.lang)); else listen();
+      say(greeting(live.current.lang));
     }
   };
   const toggleRead = () => {
@@ -546,6 +636,7 @@ export default function ReportsAssistant({ category, id, params, where, starters
     try { rec.current?.abort(); } catch { /* ignore */ }
     rec.current = null;
     abort.current?.abort();
+    audio.current?.pause();
     if (CAN_SPEAK) window.speechSynthesis.cancel();
   }, []);
 
@@ -570,13 +661,13 @@ export default function ReportsAssistant({ category, id, params, where, starters
     : speaking ? "Speaking…" : busy ? "Writing…" : handsFree ? "Voice chat on" : "";
   const phase = muted ? "muted" : listening ? "listening" : speaking ? "speaking" : busy ? "thinking" : "idle";
   const phaseLabel = { muted: "Mic muted", listening: "Listening…", speaking: "Speaking…", thinking: "Thinking…", idle: "Live conversation" }[phase];
-  const phaseHint = { muted: "Tap to unmute", listening: "Go ahead, I am listening", speaking: "Tap to interrupt me", thinking: "Tap to cancel", idle: "Tap to talk" }[phase];
+  const phaseHint = { muted: "Tap to unmute", listening: "Take your time, I will wait until you finish", speaking: "Tap to interrupt me", thinking: "Tap to cancel", idle: "Tap to talk" }[phase];
   const lastAnswer = ([...messages].reverse().find((m) => m.role === "assistant")?.content || "").replace(/[*_`#>|]/g, "").replace(/\s+/g, " ").trim();
   const caption = listening && text ? text : (speaking || phase === "thinking") && lastAnswer ? (lastAnswer.length > 170 ? `…${lastAnswer.slice(-170)}` : lastAnswer) : phaseHint;
   const changeGender = (g) => { // switch voice and play a short sample (not during a live conversation: the mic would hear it)
     setGender(g);
     live.current.gender = g;
-    if (!CAN_SPEAK || live.current.handsFree) return;
+    if (!CAN_SPEAK || live.current.handsFree || !hasVoice(lang)) return;
     window.speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(SAMPLE[lang] || SAMPLE["en-IN"]);
     setVoice(u, lang, g);
@@ -620,7 +711,7 @@ export default function ReportsAssistant({ category, id, params, where, starters
             ) : (
               <p>Voice input needs Chrome or Edge. You can still type your questions.</p>
             )}
-            {SR && <p>Voice commands: say "open lead management" (any menu), "open leads report", "go back", "go forward", "go to dashboard", "stop" or "end conversation".</p>}
+            {SR && <p>Voice commands: say "open lead management menu" (any menu) and I will read out its sub-menus and ask which one to open. Then just say the name, or "first", "second", "last". Also: "what menus do you have", "open leads report", "go back", "go to dashboard", "stop" or "end conversation". I wait until you have finished speaking before I act.</p>}
             <div className="ra-ai-chips">
               {starters.map((s) => <button key={s} type="button" className="ra-ai-chip" onClick={() => send(s)}>{s}</button>)}
             </div>

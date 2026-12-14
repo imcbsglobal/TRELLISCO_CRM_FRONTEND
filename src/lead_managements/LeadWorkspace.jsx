@@ -2,12 +2,13 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useOutletContext, useSearchParams } from "react-router-dom";
 import { fmtDate, fmtDateTime, leadService, list, useDebounced, useLoad } from "./leadService";
 import {
-  ACTIVITY_MENU, ACTIVITY_TYPE, applyCustomSources, applyCustomStatuses, customStatusKeys, DIRECT_CHANNEL, opts, PLATFORM, PRIORITY, PRIORITY_COLOR, SOURCE, SOURCE_COLOR, STATUS, STATUS_COLOR, STATUS_KIND,
+  ACTIVITY_MENU, ACTIVITY_TYPE, applyCustomSources, applyCustomStatuses, customStatusKeys, DIRECT_CHANNEL, isWorking, LOST_REASON, opts, PLATFORM, PRIORITY, PRIORITY_COLOR, SOURCE, SOURCE_COLOR, STATUS, STATUS_COLOR, STATUS_KIND,
 } from "./leadConstants";
-import { AddSourceModal, AddStatusModal, AssignModal, ErrorState, FormModal, LoadingState, ManageSourcesModal, ManageStatusesModal, Pagination } from "./leadParts";
+import { AddSourceModal, AddStatusModal, AssignModal, ErrorState, FormModal, LoadingState, ManageSourcesModal, ManageStatusesModal } from "./leadParts";
 import LeadHeader from "./LeadHeader";
 import { ActivityBar, Float, Icon, InteractionCell, LabelCell, OwnerCell, TextCell } from "./boardCells";
 import ActivityPanel from "./ActivityPanel";
+import { ConvertModal } from "./LeadOverview";
 import ImportLeadsModal from "./ImportLeadsModal";
 
 // [header, width px]. The checkbox and Lead columns stay pinned while the board scrolls sideways.
@@ -221,7 +222,7 @@ function AddRow({ onAdd, onAddStatus, onLog, signal, defaultKey, cols, plusCol =
       return (
         <td key={h} className="lb-fill">
           {open && <LabelCell value={status} labels={STATUS} colors={STATUS_COLOR}
-            allowed={customStatusKeys().filter((s) => STATUS_KIND[s] === "OPEN")} disabled={busy} onPick={setPicked}
+            allowed={customStatusKeys().filter((s) => isWorking(STATUS_KIND[s]))} disabled={busy} onPick={setPicked}
             footer={onAddStatus && ((close) => <button type="button" onClick={() => { close(); onAddStatus(); }}><Icon name="pencil" size={16} />Edit Labels</button>)} />}
         </td>
       );
@@ -431,6 +432,7 @@ export default function LeadWorkspace({ source: fixedSource = "", title = "Leads
   const [assigning, setAssigning] = useState(false);
   const [addingStatus, setAddingStatus] = useState(false);
   const [managing, setManaging] = useState(false);
+  const [closing, setClosing] = useState(null);   // { lead, kind: "WON" | "LOST" }: a Won / Lost status was picked on the board
   const [draftCol, setDraftCol] = useState(null);   // key of the group whose table shows a new, still unnamed column
   const [addingSource, setAddingSource] = useState(null);   // { lead } : the lead whose Lead source cell opened "Add lead type" (it gets the new type)
   const [managingSources, setManagingSources] = useState(false);
@@ -496,13 +498,73 @@ export default function LeadWorkspace({ source: fixedSource = "", title = "Leads
   const groupRef = useRef(null);
   const q = useDebounced(search);
 
-  useEffect(() => setPage(1), [q, status, priority, project, team, source]);
-  useEffect(() => setPicked([]), [page, q, status, priority, project, team, source, rev]);
+  // Infinite scroll: pages are fetched one at a time as the person nears the bottom and appended to `rows`.
+  const filterKey = JSON.stringify([q, status, priority, project, team, source]);
+  const filters = { search: q, status, priority, project, team, source };
+  const [total, setTotal] = useState(0);
+  const [refreshing, setRefreshing] = useState(false);
+  const sentinel = useRef(null);
+
+  useEffect(() => { setPage(1); setDone(false); }, [filterKey]);
+  useEffect(() => setPicked([]), [filterKey, rev]);
   const { data, error, loading, reload } = useLoad(
-    () => leadService.list({ search: q, status, priority, project, team, source, page }),
-    [q, status, priority, project, team, source, page, rev]
+    // The response is tagged with the filters and page it was fetched for, so a slow answer for old filters is ignored.
+    async () => {
+      try {
+        const d = await leadService.list({ ...filters, page });
+        return { ...d, _key: filterKey, _page: page };
+      } catch (x) {
+        // A page past the last one is a 404 from the server: that just means there is nothing more to load.
+        if (x.status === 404 && page > 1) return { results: [], _key: filterKey, _page: page, _end: true };
+        throw x;
+      }
+    },
+    [filterKey, page, rev]
   );
-  useEffect(() => { setRows(list(data)); }, [data]);
+  const pageSize = useRef(0);
+  const [done, setDone] = useState(false);   // the last page has been loaded
+  useEffect(() => {
+    if (!data || data._key !== filterKey) return;
+    const got = list(data);
+    if (data._page === 1) pageSize.current = got.length;
+    if (data._end) { setDone(true); return; }
+    // Last page: the server says there is no "next", or the pages loaded so far cover the count, or a short page came back.
+    const count = data.count ?? got.length;
+    setDone(data.next === null || data._page * pageSize.current >= count || got.length < pageSize.current);
+    setTotal(count);
+    setRows((prev) => {
+      if (data._page === 1) return got;
+      const have = new Set(prev.map((r) => r.id));
+      return [...prev, ...got.filter((r) => !have.has(r.id))];
+    });
+  }, [data]);   // eslint-disable-line react-hooks/exhaustive-deps
+
+  // After an edit: re-fetch every page already loaded, so the list stays as long as it was and nothing jumps.
+  const refresh = async () => {
+    if (page === 1) { reload(); return; }
+    setRefreshing(true);
+    try {
+      const all = [];
+      let count = 0;
+      for (let p = 1; p <= page; p += 1) {
+        const d = await leadService.list({ ...filters, page: p });
+        all.push(...list(d)); count = d.count ?? all.length;
+      }
+      setRows(all); setTotal(count);
+      setDone(all.length >= count);
+    } catch { reload(); } finally { setRefreshing(false); }
+  };
+
+  const hasMore = !error && !done && data?._key === filterKey && list(data).length > 0;
+  useEffect(() => {
+    const el = sentinel.current;
+    if (!el || !hasMore || loading || refreshing) return undefined;
+    const io = new IntersectionObserver((entries) => {
+      if (entries[0].isIntersecting) setPage((p) => p + 1);
+    }, { rootMargin: "400px" });   // start loading a little before the very bottom
+    io.observe(el);
+    return () => io.disconnect();
+  }, [hasMore, loading, refreshing, rows.length]);
 
   const mode = tableView ? "none" : groupBy;
   const unfiltered = !q && !status && !priority && !project && !team && !(!fixedSource ? source : "");
@@ -543,7 +605,7 @@ export default function LeadWorkspace({ source: fixedSource = "", title = "Leads
     if (row.is_unassigned) await leadService.assign({ lead_ids: [row.id], employee: employeeId, note: "Assigned from the board" });
     else await leadService.transfer(row.id, { employee: employeeId, reason: "Changed from the board" });
     setMsg("Owner updated.");
-    reload();
+    refresh();
   }
   // Creates the column named in the header of the blank column (a Text column; its cells are then typed into).
   async function createColumn(label) {
@@ -568,7 +630,7 @@ export default function LeadWorkspace({ source: fixedSource = "", title = "Leads
     setErr(""); setMsg("");
     await leadService.update(row.id, { project: projectId });
     setMsg(projectId ? "Project updated." : "Project removed.");
-    reload();
+    refresh();
   }
   // Team cell: hands the lead to the chosen team (its rotation picks the owner), the same as the Owner cell's auto-assign.
   async function changeTeam(row, teamId) {
@@ -576,7 +638,7 @@ export default function LeadWorkspace({ source: fixedSource = "", title = "Leads
     if (row.is_unassigned) await leadService.assign({ lead_ids: [row.id], team: teamId, note: "Team set from the board" });
     else await leadService.transfer(row.id, { team: teamId, reason: "Team changed from the board" });
     setMsg("Team updated.");
-    reload();
+    refresh();
   }
   // Hand the lead to a team: the next person in its rotation becomes the owner.
   async function autoAssign(row, teamId) {
@@ -584,13 +646,13 @@ export default function LeadWorkspace({ source: fixedSource = "", title = "Leads
     if (row.is_unassigned) await leadService.assign({ lead_ids: [row.id], team: teamId, note: "Auto-assigned from the board" });
     else await leadService.transfer(row.id, { team: teamId, reason: "Auto-assigned from the board" });
     setMsg("Lead auto-assigned from the team.");
-    reload();
+    refresh();
   }
   async function removeOwner(row) {
     setErr(""); setMsg("");
     await leadService.unassign(row.id, { note: "Removed from the board" });
     setMsg("Owner removed. The lead is unassigned.");
-    reload();
+    refresh();
   }
 
   // "Last interaction" cell: logs an activity at the chosen date, then refreshes the board. Errors show in the cell's popover.
@@ -598,16 +660,32 @@ export default function LeadWorkspace({ source: fixedSource = "", title = "Leads
     setErr(""); setMsg("");
     await leadService.addActivity(row.id, body);
     setMsg("Interaction saved.");
-    reload();
+    refresh();
   }
+  // Statuses a lead can be moved to from the board. Open / On-hold come from the API (allowed_next_statuses);
+  // Won and Lost are added here because their type means "convert" and "mark lost", which have their own rules.
+  function reachable(l) {
+    const keys = [...(l.allowed_next_statuses ?? [])];
+    if (l.is_terminal || l.is_archived) return keys;
+    customStatusKeys().forEach((k) => {
+      if (STATUS_KIND[k] === "WON" && l.can_convert && STATUS_KIND[l.status] !== "HOLD") keys.push(k);
+      if (STATUS_KIND[k] === "LOST" && canEdit) keys.push(k);
+    });
+    return keys;
+  }
+  // What happens depends on the TYPE of the status picked:
+  //   WON  -> convert to customer (links or creates the customer)    LOST -> mark lost (a reason is recorded)
+  //   HOLD -> needs a reason                                         OPEN -> plain status change
   async function changeStatus(row, next) {
     setErr(""); setMsg("");
+    const kind = STATUS_KIND[next];
+    if (kind === "WON" || kind === "LOST") { setClosing({ lead: row, kind }); return; }
     let note = "";
-    if (STATUS_KIND[next] === "HOLD") {   // the API requires a reason for a hold status
+    if (kind === "HOLD") {   // the API requires a reason for a hold status
       note = (window.prompt("Why is this lead being put on hold?") || "").trim();
       if (!note) return;
     }
-    try { await leadService.changeStatus(row.id, { status: next, ...(note && { note }) }); reload(); } catch (x) { setErr(x.message); }
+    try { await leadService.changeStatus(row.id, { status: next, ...(note && { note }) }); refresh(); } catch (x) { setErr(x.message); }
   }
 
   async function add(name, status = "", extra = {}, place = {}) {
@@ -630,7 +708,7 @@ export default function LeadWorkspace({ source: fixedSource = "", title = "Leads
       for (const id of picked) await leadService.archive(id);
       setMsg(`${picked.length} lead(s) archived.`);
     } catch (x) { setErr(x.message); }
-    setPicked([]); reload();
+    setPicked([]); refresh();
   }
 
   const onTools = (name) => () => setMenu((m) => (m === name ? "" : name));
@@ -771,13 +849,13 @@ export default function LeadWorkspace({ source: fixedSource = "", title = "Leads
       )}
 
       {loading && !data && <LoadingState />}
-      {error && <ErrorState message={error} onRetry={reload} />}
+      {error && <ErrorState message={error} onRetry={refresh} />}
 
       {data && options.data && groups.map((g) => {
         // Stage view: every Open group has its own "+ Add lead" row (a new lead lands in that group's status), and empty
         // groups stay visible so a freshly created group can be filled. Filters/search hide the empty ones.
         const place = placement(mode, g);   // source, priority, import and project groups each take new leads
-        const isAdd = canCreate && (g.key === addKey || (mode === "stage" && g.key && STATUS_KIND[g.key] === "OPEN") || place !== null);
+        const isAdd = canCreate && (g.key === addKey || (mode === "stage" && g.key && isWorking(STATUS_KIND[g.key])) || place !== null);
         if (!g.rows.length && !showEmptyGroups && g.key !== addKey) return null;   // "Show empty groups" is off
         if (!g.rows.length && !isAdd && !showEmpty) return null;
         const drafting = draftCol === g.key;
@@ -852,7 +930,7 @@ export default function LeadWorkspace({ source: fixedSource = "", title = "Leads
                         </div>
                       </td>,
                       <td key="c2" className="lb-fill">
-                        <LabelCell value={l.status} labels={STATUS} colors={STATUS_COLOR} allowed={l.allowed_next_statuses ?? []}
+                        <LabelCell value={l.status} labels={STATUS} colors={STATUS_COLOR} allowed={reachable(l)}
                           disabled={!canEdit} onPick={(v) => changeStatus(l, v)}
                           footer={(close) => (
                             <>
@@ -952,7 +1030,11 @@ export default function LeadWorkspace({ source: fixedSource = "", title = "Leads
         );
       })}
 
-      {data && <Pagination page={page} count={data.count ?? rows.length} onPage={setPage} noun="leads" />}
+      {data && (
+        <div ref={sentinel} className="lb-more" role="status" aria-live="polite">
+          {hasMore || (loading && page > 1) ? "Loading more leads…" : rows.length > 0 ? `All ${total} leads loaded` : ""}
+        </div>
+      )}
 
       {picked.length > 0 && (
         <div className="lb-selbar" role="region" aria-label="Selected leads">
@@ -1011,23 +1093,34 @@ export default function LeadWorkspace({ source: fixedSource = "", title = "Leads
       {managingSources && (
         <ManageSourcesModal sources={sources} onClose={() => setManagingSources(false)}
           onAdd={() => { setManagingSources(false); setAddingSource({ lead: null }); }}
-          onChanged={() => { options.reload(); reload(); }} />
+          onChanged={() => { options.reload(); refresh(); }} />
       )}
       {managing && (
         <ManageStatusesModal statuses={statuses} onClose={() => setManaging(false)}
           onAdd={() => { setManaging(false); setAddingStatus(true); }}
-          onChanged={() => { options.reload(); reload(); }} />
+          onChanged={() => { options.reload(); refresh(); }} />
       )}
       {assigning && (
         <AssignModal ids={picked} onClose={() => setAssigning(false)}
-          onDone={(m) => { setAssigning(false); setPicked([]); setMsg(m); reload(); }} />
+          onDone={(m) => { setAssigning(false); setPicked([]); setMsg(m); refresh(); }} />
       )}
       {panelFor && (
-        <ActivityPanel lead={panelFor} onClose={() => { setPanelFor(null); reload(); }} />
+        <ActivityPanel lead={panelFor} onClose={() => { setPanelFor(null); refresh(); }} />
       )}
       {importing && (
         <ImportLeadsModal canUpdate={canEdit} onClose={() => setImporting(false)}
-          onDone={(r) => { setMsg(`Import finished: ${r.created} added, ${r.updated} updated.`); reload(); }} />
+          onDone={(r) => { setMsg(`Import finished: ${r.created} added, ${r.updated} updated.`); refresh(); }} />
+      )}
+      {closing?.kind === "WON" && (
+        <ConvertModal id={closing.lead.id} onClose={() => setClosing(null)}
+          onDone={() => { setClosing(null); setMsg(`${closing.lead.name} converted to a customer.`); refresh(); }} />
+      )}
+      {closing?.kind === "LOST" && (
+        <FormModal key={closing.lead.id} title={`Mark lost · ${closing.lead.name}`} submitLabel="Mark lost"
+          fields={[{ name: "reason", label: "Reason", type: "select", required: true, options: opts(LOST_REASON) },
+                   { name: "notes", label: "Notes (required for Other)", type: "textarea" }]}
+          onSubmit={async (v) => { await leadService.markLost(closing.lead.id, v); setClosing(null); setMsg(`${closing.lead.name} marked as lost.`); refresh(); }}
+          onClose={() => setClosing(null)} />
       )}
       {logFor && (
         <FormModal
@@ -1039,10 +1132,13 @@ export default function LeadWorkspace({ source: fixedSource = "", title = "Leads
             { name: "activity_at", label: "Date and time", type: "datetime-local", required: true },
             { name: "notes", label: "Notes", type: "textarea" },
             { name: "outcome", label: "Outcome", type: "text" },
+            ...(canEdit && !logFor.lead.is_terminal && (logFor.lead.allowed_next_statuses ?? []).length
+              ? [{ name: "status", label: `Update status (now ${STATUS[logFor.lead.status] || "none"})`, type: "select",
+                   options: logFor.lead.allowed_next_statuses.map((s) => ({ value: s, label: STATUS[s] || s })) }] : []),
             { name: "next_follow_up_at", label: "Next follow-up (optional)", type: "datetime-local" },
           ]}
           initial={{ activity_type: logFor.type, activity_at: localNow() }}
-          onSubmit={async (v) => { await leadService.addActivity(logFor.lead.id, v); setLogFor(null); setMsg("Activity logged."); reload(); }}
+          onSubmit={async (v) => { await leadService.addActivity(logFor.lead.id, v); setLogFor(null); setMsg("Activity logged."); refresh(); }}
           onClose={() => setLogFor(null)}
         />
       )}

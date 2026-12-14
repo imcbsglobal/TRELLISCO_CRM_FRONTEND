@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useOutletContext } from "react-router-dom";
 import { api, fmtDate, fullName, list, useDebounced } from "../orgApi";
 import AddUserModal from "./AddUser";
+import ImportHrmsModal from "./ImportHrms";
 import Avatar, { ImagePicker } from "./Avatar";
 import { Card, ConfirmDialog, DataTable, EmptyState, ErrorState, LoadingState, Modal, PageHeader, Pagination, StatusPill } from "../ui";
 
@@ -145,6 +146,101 @@ function EditUser({ user, me, onClose, onSaved }) {
   );
 }
 
+// ------------------------------------------------------------------- card view
+const CARD_CSS = `
+.uc-group{background:#fff;border:1px solid #eef0f4;border-radius:20px;padding:18px 20px;margin-bottom:18px;box-shadow:0 1px 2px rgba(16,24,40,.04)}
+.uc-ghead{display:flex;align-items:center;gap:12px;margin-bottom:14px}
+.uc-bar{width:4px;height:22px;border-radius:4px;background:#2563eb}
+.uc-gtitle{font-size:18px;font-weight:700;margin:0;color:#0f172a}
+.uc-count{font-size:12px;font-weight:600;color:#475467;background:#f2f4f7;border-radius:999px;padding:2px 10px}
+.uc-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:14px}
+.uc-card{position:relative;display:flex;gap:14px;padding:14px;border:1px solid #eef0f4;border-radius:16px;background:#fff;transition:box-shadow .15s,transform .15s}
+.uc-card:hover{box-shadow:0 8px 22px rgba(16,24,40,.08);transform:translateY(-1px)}
+.uc-card.off{opacity:.62}
+.uc-avatar{width:64px;height:64px;border-radius:16px;overflow:hidden;flex:none;display:flex}
+.uc-avatar>*{width:100%!important;height:100%!important;border-radius:inherit!important;object-fit:cover;font-size:22px}
+.uc-body{min-width:0;flex:1;padding-right:22px}
+.uc-name{font-weight:700;font-size:15px;color:#0f172a;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.uc-email{color:#667085;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.uc-pills{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;align-items:center}
+.uc-pill{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:600;border-radius:999px;padding:3px 10px;background:#eff4ff;color:#1d4ed8}
+.uc-pill.owner{background:#e8f8ee;color:#15803d}
+.uc-pill.super{background:#f1ecff;color:#6d28d9}
+.uc-pill.admin{background:#fff1e6;color:#c2410c}
+.uc-pill.user{background:#eff4ff;color:#1d4ed8}
+.uc-meta{margin-top:8px;font-size:12px;color:#667085;display:flex;flex-direction:column;gap:2px}
+.uc-meta b{color:#344054;font-weight:600}
+.uc-kebab{position:absolute;top:8px;right:8px}
+.uc-kbtn{border:0;background:transparent;border-radius:8px;width:28px;height:28px;font-size:18px;line-height:1;cursor:pointer;color:#475467}
+.uc-kbtn:hover{background:#f2f4f7}
+.uc-menu{position:absolute;right:0;top:30px;z-index:20;min-width:160px;background:#fff;border:1px solid #e4e7ec;border-radius:12px;box-shadow:0 12px 28px rgba(16,24,40,.14);padding:6px;display:flex;flex-direction:column}
+.uc-menu button{border:0;background:transparent;text-align:left;padding:8px 10px;border-radius:8px;font-size:13px;cursor:pointer;color:#101828}
+.uc-menu button:hover{background:#f2f4f7}
+.uc-menu button.danger{color:#b42318}
+.uc-toggle{display:inline-flex;gap:6px;margin-left:auto}
+`;
+
+// Role pill colour comes from the role rank (0 owner, 5 Super User, 10 Admin, 20 User).
+const roleClass = (level) => (level === 0 ? "owner" : level === 5 ? "super" : level === 10 ? "admin" : "user");
+
+function UserCard({ u, canEdit, canManage, canDelete, busy, onEdit, onAsk, onActivate }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef(null);
+  useEffect(() => {
+    if (!open) return undefined;
+    const away = (e) => { if (ref.current && !ref.current.contains(e.target)) setOpen(false); };
+    const esc = (e) => { if (e.key === "Escape") setOpen(false); };
+    document.addEventListener("mousedown", away);
+    document.addEventListener("keydown", esc);
+    return () => { document.removeEventListener("mousedown", away); document.removeEventListener("keydown", esc); };
+  }, [open]);
+
+  const act = (fn) => () => { setOpen(false); fn(); };
+  const items = [];
+  if (canEdit) items.push(<button key="e" type="button" onClick={act(onEdit)}>Edit</button>);
+  if (canManage && u.account_state === "ACTIVE") items.push(<button key="d" type="button" onClick={act(() => onAsk(u, "deactivate"))}>Deactivate</button>);
+  if (canManage && u.account_state === "INACTIVE") items.push(<button key="a" type="button" disabled={busy} onClick={act(() => onActivate(u))}>Activate</button>);
+  if (canManage && (u.account_state === "ACTIVE" || u.account_state === "INVITED")) items.push(<button key="r" type="button" onClick={act(() => onAsk(u, "resend-invitation"))}>Reset password</button>);
+  if (canDelete) items.push(<button key="x" type="button" className="danger" onClick={act(() => onAsk(u, "delete"))}>Delete</button>);
+
+  const off = u.account_state === "INACTIVE" || u.account_state === "SUSPENDED";
+  return (
+    <div className={`uc-card${off ? " off" : ""}`}>
+      <div className="uc-avatar"><Avatar user={u} /></div>
+      <div className="uc-body">
+        <div className="uc-name" title={fullName(u)}>{fullName(u)}</div>
+        <div className="uc-email" title={u.email}>{u.email}</div>
+        <div className="uc-pills">
+          <span className={`uc-pill ${roleClass(u.role?.level)}`}>{u.role?.name || "No role"}</span>
+          <StatusPill state={u.account_state} />
+        </div>
+        <div className="uc-meta">
+          <span><b>{u.employee_id}</b>{u.phone_number ? ` · ${u.phone_number}` : ""}</span>
+          <span>Reports to: {u.reporting_manager_name || "—"}</span>
+          <span>Added {fmtDate(u.created_at)}</span>
+        </div>
+      </div>
+      {items.length > 0 && (
+        <div className="uc-kebab" ref={ref}>
+          <button type="button" className="uc-kbtn" aria-label={`Actions for ${fullName(u)}`} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}>⋮</button>
+          {open && <div className="uc-menu" role="menu">{items}</div>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Groups the current page of users by role, highest rank first.
+function groupByRole(rows) {
+  const map = new Map();
+  rows.forEach((u) => {
+    const key = u.role ? u.role.id : "none";
+    if (!map.has(key)) map.set(key, { key, name: u.role?.name || "No role", level: u.role ? u.role.level : 999, users: [] });
+    map.get(key).users.push(u);
+  });
+  return [...map.values()].sort((a, b) => a.level - b.level || a.name.localeCompare(b.name));
+}
+
 // ------------------------------------------------------------------- page
 export default function Users() {
   const { me, perms } = useOutletContext();
@@ -162,7 +258,9 @@ export default function Users() {
   const [confirm, setConfirm] = useState(null);
   const [editing, setEditing] = useState(null); // user being edited
   const [adding, setAdding] = useState(false); // add-user popup open
+  const [importing, setImporting] = useState(false); // import-from-HRMS popup open
   const [busy, setBusy] = useState(false);
+  const [view, setView] = useState("cards"); // "cards" or "table"
 
   const load = useCallback(() => {
     let live = true;
@@ -256,6 +354,8 @@ export default function Users() {
     });
   }
 
+  const groups = useMemo(() => groupByRole(state.rows), [state.rows]);
+
   const openAdd = () => { setMsg(null); setAdding(true); };
   function onCreated(u) {
     setAdding(false);
@@ -265,14 +365,32 @@ export default function Users() {
     if (page !== 1) setPage(1); else load();
   }
 
+  function onImported(r) {
+    setImporting(false);
+    if (r.imported.length) {
+      setMsg({
+        warn: r.skipped.length > 0,
+        text: `${r.imported.length} user${r.imported.length === 1 ? "" : "s"} imported from HRMS`
+          + (r.skipped.length ? `, ${r.skipped.length} skipped.` : "."),
+      });
+      if (page !== 1) setPage(1); else load();
+    }
+  }
+
   const filtered = !!(search.trim() || filters.role || filters.status);
 
   return (
     <>
+      <style>{CARD_CSS}</style>
       <PageHeader
         title="All Users"
         sub="People ranked below you in your organization"
-        actions={canCreate && <button type="button" className="cd-btn" onClick={openAdd}>Add user</button>}
+        actions={canCreate && (
+          <span style={{ display: "inline-flex", gap: 10 }}>
+            <button type="button" className="cd-btn ghost" onClick={() => { setMsg(null); setImporting(true); }}>Import from HRMS</button>
+            <button type="button" className="cd-btn" onClick={openAdd}>Add user</button>
+          </span>
+        )}
       />
       {msg && <div className={`cd-msg ${msg.bad ? "bad" : msg.warn ? "warn" : "ok"}`} role={msg.bad ? "alert" : "status"}>{msg.text}</div>}
       <div className="cd-filters">
@@ -285,6 +403,10 @@ export default function Users() {
           <option value="">All statuses</option>
           {STATUSES.map((s) => <option key={s} value={s}>{s[0] + s.slice(1).toLowerCase()}</option>)}
         </select>
+        <span className="uc-toggle" role="group" aria-label="Change layout">
+          <button type="button" className={`cd-btn sm${view === "cards" ? "" : " ghost"}`} aria-pressed={view === "cards"} onClick={() => setView("cards")}>Cards</button>
+          <button type="button" className={`cd-btn sm${view === "table" ? "" : " ghost"}`} aria-pressed={view === "table"} onClick={() => setView("table")}>Table</button>
+        </span>
       </div>
       {state.error ? (
         <ErrorState message={state.error} onRetry={load} />
@@ -300,7 +422,30 @@ export default function Users() {
         </Card>
       ) : (
         <>
-          <Card><DataTable rows={state.rows} columns={columns} /></Card>
+          {view === "table" ? (
+            <Card><DataTable rows={state.rows} columns={columns} /></Card>
+          ) : (
+            groups.map((g) => (
+              <section className="uc-group" key={g.key} aria-label={g.name}>
+                <div className="uc-ghead">
+                  <span className="uc-bar" />
+                  <h2 className="uc-gtitle">{g.name}</h2>
+                  <span className="uc-count">{g.users.length}</span>
+                </div>
+                <div className="uc-grid">
+                  {g.users.map((u) => (
+                    <UserCard
+                      key={u.id} u={u} busy={busy}
+                      canEdit={canEdit} canManage={canManage} canDelete={canDelete}
+                      onEdit={() => { setMsg(null); setEditing(u); }}
+                      onAsk={ask}
+                      onActivate={(x) => perform(x, "activate")}
+                    />
+                  ))}
+                </div>
+              </section>
+            ))
+          )}
           <Pagination page={page} count={state.count} pageSize={PAGE_SIZE} onPage={setPage} noun="users" />
         </>
       )}
@@ -312,6 +457,7 @@ export default function Users() {
         />
       )}
       {adding && <AddUserModal me={me} onClose={() => setAdding(false)} onCreated={onCreated} />}
+      {importing && <ImportHrmsModal me={me} onClose={() => setImporting(false)} onDone={onImported} />}
       {editing && (
         <EditUser
           key={editing.id}

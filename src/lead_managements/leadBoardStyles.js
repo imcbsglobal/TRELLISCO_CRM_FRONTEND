@@ -475,4 +475,5 @@ body.lb-resizing { cursor:col-resize; user-select:none; }
 .lb-draft-in { width:100%; box-sizing:border-box; height:34px; padding:0 8px; border:1px solid #0a58b6; border-radius:4px; font:inherit; text-align:center; outline:0; background:#fff; }
 .lb-draft-in.bad { border-color:#e2445c; }
 .lb-draft-err { display:block; margin-top:2px; font-size:.75rem; font-weight:400; color:#e2445c; white-space:normal; }
+.lb-more { padding:18px 0 28px; text-align:center; color:#676879; font-size:.85rem; min-height:24px; }
 `;

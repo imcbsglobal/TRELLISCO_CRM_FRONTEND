@@ -123,8 +123,9 @@ export function AssignModal({ ids, transfer = false, onClose, onDone }) {
 }
 
 const KIND_HINT = {
-  OPEN: "A normal working status.",
-  WON: "What a lead becomes when you convert it to a customer. You can have one.",
+  OPEN: "A new lead that is not being worked yet. New leads start in the default Open status.",
+  PROG: "A lead being worked: contacted, demo done, proposal sent... Works like Open.",
+  WON: "Qualified: what a lead becomes when you convert it to a customer. You can have one.",
   LOST: "What a lead becomes when you mark it lost. You can have one.",
   HOLD: "Paused. It needs a reason, and the lead can only go back to where it was.",
 };
@@ -189,11 +190,18 @@ export function ManageStatusesModal({ statuses, onClose, onAdd, onChanged }) {
   const [busy, setBusy] = useState(false);
   const [moving, setMoving] = useState(null);   // { row, count }
   const [target, setTarget] = useState("");
+  const [retyping, setRetyping] = useState(null);   // { row, kind, count }: leads are in a status that is becoming Qualified / Lost
+  const [moveTo, setMoveTo] = useState("");
   const targets = statuses.filter((s) => s.id !== moving?.row.id && s.kind !== "WON" && s.kind !== "LOST");
+  const retypeTargets = statuses.filter((s) => s.id !== retyping?.row.id && s.kind !== "WON" && s.kind !== "LOST");
 
   async function change(s, body) {
     setBusy(true); setError("");
-    try { await leadService.updateStatus(s.id, body); onChanged(); } catch (x) { setError(x.message); }
+    try { await leadService.updateStatus(s.id, body); setRetyping(null); onChanged(); }
+    catch (x) {
+      if (x.status === 409 && x.data?.code === "kind_in_use") { setRetyping({ row: s, kind: body.kind, count: Number(x.data.lead_count) }); setMoveTo(""); }
+      else setError(x.message);
+    }
     setBusy(false);
   }
   async function remove(s, moveTo) {
@@ -228,6 +236,32 @@ export function ManageStatusesModal({ statuses, onClose, onAdd, onChanged }) {
             <button type="button" className="cd-btn ghost sm ms-del" disabled={busy} onClick={() => remove(s)}>Delete</button>
           </div>
         ))}
+        {retyping && (
+          <div className="cd-dup" role="alert">
+            <strong>{retyping.count} lead(s) are in “{retyping.row.label}”.</strong>
+            <p style={{ margin: "6px 0" }}>
+              {retyping.kind === "WON"
+                ? "Qualified means converted to a customer. Convert them (a customer is created, or an existing match is linked), or move them to another status first."
+                : "Lost means the lead is closed. Mark them lost (reason: Other), or move them to another status first."}
+            </p>
+            <div className="cd-actions">
+              <button type="button" className="cd-btn sm" disabled={busy} onClick={() => change(retyping.row, { kind: retyping.kind, leads: "close" })}>
+                {retyping.kind === "WON" ? `Convert ${retyping.count} lead(s)` : `Mark ${retyping.count} lead(s) lost`}
+              </button>
+              <button type="button" className="cd-btn ghost sm" onClick={() => setRetyping(null)}>Cancel</button>
+            </div>
+            {retypeTargets.length > 0 && (
+              <label style={{ display: "block", marginTop: 8 }}>Or move them to
+                <select className="cd-sel" value={moveTo} onChange={(e) => setMoveTo(e.target.value)}>
+                  <option value="">Select…</option>
+                  {retypeTargets.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+                </select>
+                <button type="button" className="cd-btn ghost sm" style={{ marginTop: 6 }} disabled={busy || !moveTo}
+                  onClick={() => change(retyping.row, { kind: retyping.kind, move_to: Number(moveTo) })}>Move and change type</button>
+              </label>
+            )}
+          </div>
+        )}
         {moving && (
           <div className="cd-dup" role="alert">
             <strong>{moving.count} lead(s) still use “{moving.row.label}”.</strong>

@@ -4,7 +4,7 @@ import {
   ACTIVITY_MENU, ACTIVITY_TYPE, hasKind, LOST_REASON, opts, PRIORITY, PRIORITY_COLOR, SOURCE, SOURCE_COLOR,
   ink, STATUS, STATUS_COLOR, STATUS_KIND,
 } from "./leadConstants";
-import { ErrorState, FormModal, LoadingState, Modal } from "./leadParts";
+import { ErrorState, FormModal, LoadingState, Modal, StatusBadge } from "./leadParts";
 import { ActivityBar, Icon, LabelCell, TextCell } from "./boardCells";
 import WhatsAppPanel from "./WhatsAppPanel";
 
@@ -123,11 +123,11 @@ export default function LeadOverview({ id, perms, onChange = () => {} }) {
   const celebrate = () => { setRain((n) => n + 1); clearTimeout(rainTimer.current); rainTimer.current = setTimeout(() => setRain(0), 4500); };
   const kind = STATUS_KIND[l.status];
   const next = l.allowed_next_statuses || [];
-  const canConvert = can("approve") && !terminal && hasKind("WON") && kind !== "HOLD";
+  const canConvert = !!l.can_convert && !terminal && hasKind("WON") && kind !== "HOLD";   // l.can_convert: approvers, and editors when allowed
   const canLose = can("edit") && !terminal && hasKind("LOST");
 
   const closed = terminal || !!closingOf(l.status);   // qualified / unqualified: converted or lost, or one of those statuses
-  const canReopen = closed && (terminal ? can("approve") : can("edit"));
+  const canReopen = closed && (terminal ? !!l.can_reopen : can("edit"));   // l.can_reopen: approvers, editors and the lead's own owner
   // Reopen: back to the status the lead had before it was closed (Contacted, say). No confirmation.
   async function reopen() {
     setBusy(true); setFail(""); setMsg("");
@@ -202,7 +202,7 @@ export default function LeadOverview({ id, perms, onChange = () => {} }) {
                 {chip("Priority", PRIORITY[l.priority])}{chip("Temperature", l.temperature)}{chip("Potential", l.potential)}
               </div>
               <div className="dt-path-actions">
-                {canReopen && <button type="button" className="cd-btn ghost sm" disabled={busy} onClick={reopen}>Reopen</button>}
+                {canReopen && <button type="button" className="cd-btn ghost sm" disabled={busy} onClick={reopen}>{busy ? "Reopening…" : "Reopen lead"}</button>}
                 {!closed && <>{finishBtn(wonKey, true)}{finishBtn(lostKey, false)}</>}
               </div>
             </div>
@@ -219,6 +219,7 @@ export default function LeadOverview({ id, perms, onChange = () => {} }) {
                 {canActivity && <button type="button" className="dt-tool" onClick={() => setModal({ type: "activity" })}>+ Add activity</button>}
                 {canFollowUp && !terminal && <button type="button" className="dt-tool" onClick={() => setModal({ type: "followup" })}>Schedule follow-up</button>}
                 <span className="dt-grow" />
+                <StatusBadge status={l.status} />
                 <select className="cd-sel dt-filter" value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)} aria-label="Filter by activity type">
                   <option value="">All activities</option>
                   {opts(ACTIVITY_TYPE).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
@@ -331,6 +332,9 @@ export default function LeadOverview({ id, perms, onChange = () => {} }) {
                    { name: "activity_at", label: "Date and time", type: "datetime-local", required: true },
                    { name: "notes", label: "Notes", type: "textarea" },
                    { name: "outcome", label: "Outcome" },
+                   ...(can("edit") && !terminal && next.length
+                     ? [{ name: "status", label: `Update status (now ${STATUS[l.status] || "none"})`, type: "select",
+                          options: next.map((s) => ({ value: s, label: STATUS[s] || s })) }] : []),
                    { name: "next_follow_up_at", label: "Next follow-up", type: "datetime-local" }]}
           onSubmit={form((b) => leadService.addActivity(id, b), "Activity saved.")} />
       )}
@@ -351,7 +355,7 @@ export default function LeadOverview({ id, perms, onChange = () => {} }) {
 
 // Convert: the API answers 409 with the matching customers when the lead looks like an existing one.
 // The person then links one of them or confirms that a new customer is wanted.
-function ConvertModal({ id, onClose, onDone, initialMatches = null }) {
+export function ConvertModal({ id, onClose, onDone, initialMatches = null }) {
   const [matches, setMatches] = useState(initialMatches);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
